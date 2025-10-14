@@ -116,10 +116,14 @@ class TrainPipelineConfig(HubMixin):
             self.optimizer = self.policy.get_optimizer_preset()
             self.scheduler = self.policy.get_scheduler_preset()
 
+        # if self.policy.push_to_hub and not self.policy.repo_id:
+        #     raise ValueError(
+        #         "'policy.repo_id' argument missing. Please specify it to push the model to the hub."
+        #     )
         if self.policy.push_to_hub and not self.policy.repo_id:
-            raise ValueError(
-                "'policy.repo_id' argument missing. Please specify it to push the model to the hub."
-            )
+            import logging
+            logging.warning("'policy.repo_id' missing → disabling push_to_hub automatically.")
+            self.policy.push_to_hub = False
 
     @classmethod
     def __get_path_fields__(cls) -> list[str]:
