@@ -76,10 +76,11 @@ dependencies = [
     "pyserial>=3.5,<4.0",
     "wandb>=0.20.0,<0.22.0", # TODO: Bumb dependency (compatible with protobuf)
 
-    "torch>=2.2.1,<=2.9.0", # TODO: Bumb dependency 更新成了2.9 适配sm_120 避免覆盖
-    "torchcodec>=0.2.1,<0.6.0; sys_platform != 'win32' and (sys_platform != 'linux' or (platform_machine != 'aarch64' and platform_machine != 'arm64' and platform_machine != 'armv7l')) and (sys_platform != 'darwin' or platform_machine != 'x86_64')", # TODO: Bumb dependency
-    "torchvision>=0.21.0,<=0.24.0", # TODO: Bumb dependency 更新成<=0.24 适配当前 torch
-
+    "torch>=2.2.1,<=2.9.0", # TODO: Bumb dependency rmc:更新成了2.9 适配sm_120 避免覆盖
+    "torchcodec>=0.2.1,<=0.8.0; sys_platform != 'win32' and (sys_platform != 'linux' or (platform_machine != 'aarch64' and platform_machine != 'arm64' and platform_machine != 'armv7l')) and (sys_platform != 'darwin' or platform_machine != 'x86_64')", # TODO: Bumb dependency
+    "torchvision>=0.21.0,<=0.24.0", # TODO: Bumb dependency rmc:更新成<=0.24 适配当前 torch
+    #rmc:torchcodec 更新成0.8.0 适配torch2.9，同时对新的50系显卡和服务器显卡进行加速。
+    
     "draccus==0.10.0", # TODO: Remove ==
     "gymnasium>=1.1.1,<2.0.0",
     "rerun-sdk>=0.24.0,<0.27.0",
