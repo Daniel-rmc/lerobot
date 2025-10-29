@@ -23,6 +23,7 @@ venv.bak/
 __pypackages__/
 node_modules/
 
+
 # Lock files
 poetry.lock
 uv.lock
@@ -177,3 +178,6 @@ outputs/
 *.urdf
 *.xml
 *.part
+
+# Model save
+model_save/
