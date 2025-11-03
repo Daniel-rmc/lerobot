@@ -1,9 +1,9 @@
 #!/bin/bash
 ###############################################################################
-# 🧠 Script Name : train_pi05.sh
-# 🧑 Author      : Daniel_rmc
-# 🗓️ Created     : 2025-10-29
-# 📝 Description : PI05 训练脚本（基于 Accelerate）
+# Script Name : train_pi05.sh
+# Author      : Daniel_rmc
+# Created     : 2025-10-29
+# Description : PI05 训练脚本（基于 Accelerate）
 #                  - 参数固定为 --gpu_num=N 指定卡数
 #                  - 自动检测最空闲 GPU 并分配
 ###############################################################################
@@ -123,21 +123,22 @@ BATCH_SIZE=32
 SCHEDULER_DECAY=3000
 
 #############################
-# 🧠 启动训练
+# 启动训练进行检测
+# 将--dataset.root路径改为待测数据集路径
 #############################
 accelerate launch \
   --num_processes "$NUM_PROCESSES" \
   --mixed_precision "$ACCELERATE_PRECISION" \
   --main_process_port "$PORT" \
   src/lerobot/scripts/lerobot_train.py \
-      --dataset.repo_id="lerobot/svla_so101_pickplace" \
-      --dataset.root="/data/svla_so100_pickplace" \
+      --dataset.repo_id=local/robot_manipulation_v3_xense \
+      --dataset.root="/data/dataset/transform_data" \
       --policy.type="pi05" \
       --output_dir="$OUTPUT_DIR" \
       --job_name="${RUN_NAME}_${TIMESTAMP}" \
       --policy.repo_id="rmc_pi05" \
       --policy.push_to_hub=false \
-      --policy.pretrained_path="lerobot/pi05_libero_base" \
+      --policy.pretrained_path="model_save/pi05_libero_finetuned" \
       --policy.compile_model=true \
       --policy.gradient_checkpointing=true \
       --wandb.enable=true \
@@ -151,7 +152,7 @@ accelerate launch \
       --policy.normalization_mapping='{"ACTION": "MEAN_STD", "STATE": "MEAN_STD", "VISUAL": "IDENTITY"}'
 
 #############################
-# ✅ 结束提示
+# 结束提示
 #############################
 echo
 echo "=============================================="

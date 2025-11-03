@@ -21,7 +21,7 @@ outputs
 .vscode
 rl
 media
-
+debug
 
 # Logging
 logs

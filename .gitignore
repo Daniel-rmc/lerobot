@@ -181,3 +181,10 @@ outputs/
 
 # Model save
 model_save/
+
+# Docs_rmc
+docs_rmc/
+
+# txy
+lerobot_txy_cp/
+debug/

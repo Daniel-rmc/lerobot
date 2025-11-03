@@ -119,20 +119,8 @@ echo
 ########################################
 MIXED_PRECISION="bf16"
 PORT=29501
-STEPS=20000
+STEPS=10000
 BATCH_SIZE=64
-
-########################################
-# 🔄 自动检测 checkpoint
-########################################
-LATEST_CKPT=$(ls -td ./outputs/${RUN_NAME}_*/checkpoints/* 2>/dev/null | head -1 || true)
-if [ -n "$LATEST_CKPT" ]; then
-    echo "🔄 检测到上次 checkpoint: $LATEST_CKPT"
-    RESUME_ARG="--resume=$LATEST_CKPT"
-else
-    echo "✨ 未检测到旧 checkpoint，从头训练"
-    RESUME_ARG="--resume=False"
-fi
 
 ########################################
 # 🚀 启动训练
@@ -150,7 +138,8 @@ accelerate launch \
         --policy.path="lerobot/smolvla_base" \
         --policy.repo_id="local/smolvla_training" \
         --policy.push_to_hub=false \
-        --dataset.repo_id="lerobot/svla_so101_pickplace" \
+        --dataset.repo_id=local/robot_manipulation_v3_xense \
+        --dataset.root="/data/dataset/transform_data" \
         --output_dir="$OUTPUT_DIR" \
         --job_name="${RUN_NAME}_${TIMESTAMP}" \
         --batch_size="$BATCH_SIZE" \
@@ -158,9 +147,6 @@ accelerate launch \
         --policy.device="$DEVICE" \
         --wandb.enable=true \
         --wandb.notes="run_${RUN_NAME}_${TIMESTAMP}" \
-        --rename_map='{"observation.images.up":"observation.images.camera1","observation.images.side":"observation.images.camera2"}' \
-        $RESUME_ARG
-
 ########################################
 # ✅ 结束提示
 ########################################
