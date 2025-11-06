@@ -112,7 +112,7 @@ DATASET_REPO_ID="local/robot_manipulation_v3_xense"
 # 默认使用仓库内数据集副本，若有全局挂载，可通过 --dataset.root 覆盖
 DATASET_ROOT="$REPO_ROOT/datasets/transform_data"
 # 预训练模型目录（含 processor 与权重）
-PRETRAINED_MODEL_PATH="$REPO_ROOT/model_save/pi05_libero_finetuned"
+PRETRAINED_MODEL_PATH="lerobot/pi05_base"
 
 echo "=============================================="
 echo "🚀 启动训练任务: $RUN_NAME"
