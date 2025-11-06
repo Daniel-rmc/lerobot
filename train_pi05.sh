@@ -103,6 +103,11 @@ RUN_NAME="pi05_training"
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 OUTPUT_DIR="./outputs/${RUN_NAME}_${TIMESTAMP}"
 
+# 数据集与模型路径（集中定义，避免重复写串）
+DATASET_REPO_ID="local/robot_manipulation_v3_xense"
+DATASET_ROOT="/data/datasets/transform_data"  #  更改为你的数据集根目录
+PRETRAINED_MODEL_PATH="model_save/pi05_libero_finetuned" # 预训练模型目录（含 processor 与权重）
+
 echo "=============================================="
 echo "🚀 启动训练任务: $RUN_NAME"
 echo "🕒 时间戳: $TIMESTAMP"
@@ -111,6 +116,60 @@ echo "🎯 使用设备: $DEVICE"
 echo "🧠 GPU 数: $NUM_PROCESSES"
 echo "=============================================="
 echo
+
+#############################
+# 🧪 训练前自检：确保使用数据集自己的 stats
+#############################
+# 说明：
+# - 按当前 lerobot_train.py 实现：
+#   * 若提供了 --policy.pretrained_path（且不 --resume），会把 dataset.meta.stats 作为
+#     正规化/反归一化（Normalizer/Unnormalizer）的 stats 覆盖到 processors（优先于 safetensors）。
+#   * 即：默认“使用数据集自己的 stats”。
+# - 这里做一个可视化检查，打印数据集的 stats 路径与 action/state 的 mean/std（若存在）。
+
+DS_DIR="${DATASET_ROOT%/}"
+STATS_JSON="${DS_DIR}/meta/stats.json"
+
+echo "🔎 数据集目录: ${DS_DIR}"
+if [ -f "${STATS_JSON}" ]; then
+  echo "✅ 发现 stats: ${STATS_JSON}"
+  # 用 Python 简单打印关键统计，若键不存在会显示 <missing>
+  python - << 'PY_INSPECT_STATS' || true
+import json, sys
+from pathlib import Path
+path = Path(r"${STATS_JSON}")
+try:
+  data = json.loads(path.read_text())
+except Exception as e:
+  print(f"[WARN] 无法读取 {path}: {e}")
+  sys.exit(0)
+
+def get(lst, *keys):
+  cur = lst
+  try:
+    for k in keys:
+      cur = cur[k]
+    return cur
+  except Exception:
+    return None
+
+def pfx(name, val):
+  if val is None:
+    print(f"{name}: <missing>")
+  else:
+    print(f"{name}: {val}")
+
+print("--- Dataset stats preview ---")
+pfx("action.mean", get(data, "action", "mean"))
+pfx("action.std",  get(data, "action", "std"))
+pfx("observation.state.mean", get(data, "observation.state", "mean"))
+pfx("observation.state.std",  get(data, "observation.state", "std"))
+print("-----------------------------")
+PY_INSPECT_STATS
+else
+  echo "⚠️ 未找到 ${STATS_JSON}。训练仍可继续，但将缺失你数据集的统计。"
+  echo "   建议：确认录制/转换阶段已写入 meta/stats.json，或使用工具脚本离线计算并写回。"
+fi
 
 #############################
 # ⚙️ 训练参数
@@ -131,25 +190,25 @@ accelerate launch \
   --mixed_precision "$ACCELERATE_PRECISION" \
   --main_process_port "$PORT" \
   src/lerobot/scripts/lerobot_train.py \
-      --dataset.repo_id=local/robot_manipulation_v3_xense \
-      --dataset.root="/data/dataset/transform_data" \
-      --policy.type="pi05" \
-      --output_dir="$OUTPUT_DIR" \
-      --job_name="${RUN_NAME}_${TIMESTAMP}" \
-      --policy.repo_id="rmc_pi05" \
-      --policy.push_to_hub=false \
-      --policy.pretrained_path="model_save/pi05_libero_finetuned" \
-      --policy.compile_model=true \
-      --policy.gradient_checkpointing=true \
-      --wandb.enable=true \
-      --wandb.notes="run_${RUN_NAME}_${TIMESTAMP}" \
-      --policy.dtype="$POLICY_DTYPE" \
-      --steps="$STEPS" \
-      --eval_freq=1000 \
-      --policy.scheduler_decay_steps="$SCHEDULER_DECAY" \
-      --policy.device="$DEVICE" \
-      --batch_size="$BATCH_SIZE" \
-      --policy.normalization_mapping='{"ACTION": "MEAN_STD", "STATE": "MEAN_STD", "VISUAL": "IDENTITY"}'
+  --dataset.repo_id="${DATASET_REPO_ID}" \
+  --dataset.root="${DATASET_ROOT}" \
+  --policy.type="pi05" \
+  --output_dir="$OUTPUT_DIR" \
+  --job_name="${RUN_NAME}_${TIMESTAMP}" \
+  --policy.repo_id="rmc_pi05" \
+  --policy.push_to_hub=false \
+  --policy.pretrained_path="${PRETRAINED_MODEL_PATH}" \
+  --policy.compile_model=true \
+  --policy.gradient_checkpointing=true \
+  --wandb.enable=true \
+  --wandb.notes="run_${RUN_NAME}_${TIMESTAMP}" \
+  --policy.dtype="$POLICY_DTYPE" \
+  --steps="$STEPS" \
+  --eval_freq=1000 \
+  --policy.scheduler_decay_steps="$SCHEDULER_DECAY" \
+  --policy.device="$DEVICE" \
+  --batch_size="$BATCH_SIZE" \
+  --policy.normalization_mapping='{"ACTION": "MEAN_STD", "STATE": "MEAN_STD", "VISUAL": "IDENTITY"}'
 
 #############################
 # 结束提示
