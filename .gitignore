@@ -182,8 +182,9 @@ outputs/
 # Model save
 model_save/
 
-# Docs_rmc
+# rmc
 docs_rmc/
+datasets/
 
 # txy
 lerobot_txy_cp/
