@@ -32,7 +32,7 @@ export PYOPENGL_PLATFORM="${PYOPENGL_PLATFORM:-egl}"
 # 📁 目录与时间戳
 ########################################
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 
 ########################################
@@ -41,12 +41,14 @@ TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 TASKS="libero_spatial,libero_object,libero_goal,libero_10"
 BATCH_SIZE=1
 N_EPISODES=10
-POLICY_PATH="$REPO_ROOT/outputs/pi05_checkpoint_liberofintuned_realmanfintuned_20251103_094701/checkpoints/010000/pretrained_model"
+# 默认策略路径（请根据实际情况修改或通过 --policy_path 覆盖）
+POLICY_PATH="$REPO_ROOT/outputs/model_save/pretrained_model"
 N_ACTION_STEPS=10
 DEVICE="cuda"
-MAX_PARALLEL_TASKS=1
 # 缺省将环境提供的 image / image2 重命名为策略期望的 left_camera / right_camera
-# 如你的策略只用单目，可只保留一个映射。
+# 如你的策略只用单目，可只保留一个映射，例如：
+#   RENAME_MAP='{"observation.images.image": "observation.images.left_camera"}'
+RENAME_MAP='{"observation.images.image": "observation.images.left_camera", "observation.images.image2": "observation.images.right_camera"}'
 RENAME_MAP='{"observation.images.image": "observation.images.left_camera", "observation.images.image2": "observation.images.right_camera"}'
 
 # 输出位置

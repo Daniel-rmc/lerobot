@@ -11,6 +11,10 @@
 set -e  # 出错即退出
 set -u  # 使用未定义变量时报错
 
+# 统一定位仓库根目录，确保在 scripts_rmc 下运行也能找到路径
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
 ########################################
 # ⚙️ 参数解析：只允许 --gpu_num=N
 ########################################
@@ -101,12 +105,14 @@ echo
 #############################
 RUN_NAME="pi05_training"
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
-OUTPUT_DIR="./outputs/${RUN_NAME}_${TIMESTAMP}"
+OUTPUT_DIR="$REPO_ROOT/outputs/${RUN_NAME}_${TIMESTAMP}"
 
 # 数据集与模型路径（集中定义，避免重复写串）
 DATASET_REPO_ID="local/robot_manipulation_v3_xense"
-DATASET_ROOT="/data/datasets/transform_data"  #  更改为你的数据集根目录
-PRETRAINED_MODEL_PATH="model_save/pi05_libero_finetuned" # 预训练模型目录（含 processor 与权重）
+# 默认使用仓库内数据集副本，若有全局挂载，可通过 --dataset.root 覆盖
+DATASET_ROOT="$REPO_ROOT/datasets/transform_data"
+# 预训练模型目录（含 processor 与权重）
+PRETRAINED_MODEL_PATH="$REPO_ROOT/model_save/pi05_libero_finetuned"
 
 echo "=============================================="
 echo "🚀 启动训练任务: $RUN_NAME"
@@ -134,10 +140,11 @@ echo "🔎 数据集目录: ${DS_DIR}"
 if [ -f "${STATS_JSON}" ]; then
   echo "✅ 发现 stats: ${STATS_JSON}"
   # 用 Python 简单打印关键统计，若键不存在会显示 <missing>
-  python - << 'PY_INSPECT_STATS' || true
+  # 通过 argv 传入路径，heredoc 不涉及变量插值问题
+  python - "${STATS_JSON}" << 'PY_INSPECT_STATS' || true
 import json, sys
 from pathlib import Path
-path = Path(r"${STATS_JSON}")
+path = Path(sys.argv[1])
 try:
   data = json.loads(path.read_text())
 except Exception as e:
@@ -180,6 +187,8 @@ PORT=29500
 STEPS=10000
 BATCH_SIZE=32
 SCHEDULER_DECAY=3000
+# 每 2000 步保存一次 checkpoint
+SAVE_FREQ=2000
 
 #############################
 # 启动训练进行检测
@@ -189,7 +198,7 @@ accelerate launch \
   --num_processes "$NUM_PROCESSES" \
   --mixed_precision "$ACCELERATE_PRECISION" \
   --main_process_port "$PORT" \
-  src/lerobot/scripts/lerobot_train.py \
+  "$REPO_ROOT/src/lerobot/scripts/lerobot_train.py" \
   --dataset.repo_id="${DATASET_REPO_ID}" \
   --dataset.root="${DATASET_ROOT}" \
   --policy.type="pi05" \
@@ -205,6 +214,7 @@ accelerate launch \
   --policy.dtype="$POLICY_DTYPE" \
   --steps="$STEPS" \
   --eval_freq=1000 \
+  --save_freq="$SAVE_FREQ" \
   --policy.scheduler_decay_steps="$SCHEDULER_DECAY" \
   --policy.device="$DEVICE" \
   --batch_size="$BATCH_SIZE" \

@@ -12,6 +12,10 @@
 set -e
 set -u
 
+# 统一定位仓库根目录，确保在 scripts_rmc 下运行也能找到路径
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
 ########################################
 # ⚙️ 解析命令行参数：只允许 --gpu_num=N
 ########################################
@@ -103,7 +107,7 @@ echo
 ########################################
 RUN_NAME="smolvla_training"
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
-OUTPUT_DIR="./outputs/${RUN_NAME}_${TIMESTAMP}"
+OUTPUT_DIR="$REPO_ROOT/outputs/${RUN_NAME}_${TIMESTAMP}"
 
 echo "=============================================="
 echo "🚀 启动训练任务: $RUN_NAME"
@@ -121,6 +125,11 @@ MIXED_PRECISION="bf16"
 PORT=29501
 STEPS=10000
 BATCH_SIZE=64
+# 每 2000 步保存一次 checkpoint
+SAVE_FREQ=2000
+
+# 数据集根目录
+DATASET_ROOT="$REPO_ROOT/datasets/transform_data"
 
 ########################################
 # 🚀 启动训练
@@ -134,19 +143,20 @@ accelerate launch \
     --num_processes "$NUM_PROCESSES" \
     --mixed_precision "$MIXED_PRECISION" \
     --main_process_port "$PORT" \
-    src/lerobot/scripts/lerobot_train.py \
+  "$REPO_ROOT/src/lerobot/scripts/lerobot_train.py" \
         --policy.path="lerobot/smolvla_base" \
         --policy.repo_id="local/smolvla_training" \
         --policy.push_to_hub=false \
-        --dataset.repo_id=local/robot_manipulation_v3_xense \
-        --dataset.root="/data/dataset/transform_data" \
+    --dataset.repo_id=local/robot_manipulation_v3_xense \
+    --dataset.root="$DATASET_ROOT" \
         --output_dir="$OUTPUT_DIR" \
         --job_name="${RUN_NAME}_${TIMESTAMP}" \
         --batch_size="$BATCH_SIZE" \
         --steps="$STEPS" \
-        --policy.device="$DEVICE" \
-        --wandb.enable=true \
-        --wandb.notes="run_${RUN_NAME}_${TIMESTAMP}" \
+        --wandb.notes="run_${RUN_NAME}_${TIMESTAMP}"
+########################################
+# ✅ 结束提示
+########################################
 ########################################
 # ✅ 结束提示
 ########################################
