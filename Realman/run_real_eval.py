@@ -32,6 +32,40 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from __future__ import annotations
+
+"""
+run_real_eval.py — 真机闭环评测（实时推理 + 发送动作）
+
+功能概述：
+- 读取两路相机（默认 /dev/video2 与 /dev/video4），与 PI05 策略实时推理
+- 将策略输出映射为机械臂关节增量（或速度）+ 夹爪开合，并发送到机器人
+- 提供 dry-run 模式（仅打印不下发），方便在无机器人或调参阶段使用
+- 可选录像与 CSV 日志，便于回放与排错
+
+使用示例：
+  python Realman/run_real_eval.py \
+    --model-dir model_save/pi05_libero_finetuned \
+    --cam1 /dev/video2 --cam2 /dev/video4 \
+    --device cuda --fps 15 \
+    --robot-ip 192.168.1.10 --robot-port 29999 \
+    --action-mode joint_delta --scale-joint 1.0 --scale-gripper 1.0
+
+注意：
+- 该脚本包含一个 RobotClient 的占位实现（仅打印）。
+  你需要替换为你实际的 Realman SDK 控制接口：
+    * 连接/使能/抓取当前关节状态
+    * 发送关节位置增量或速度/力矩命令
+    * 控制夹爪开合
+  替换位置见 RobotClient 类。
+"""
+
+import argparse
+import csv
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -293,7 +327,7 @@ def main():
 
     # 处理器（tokenizer 离线回退）
     try:
-        if args.offline-tokenizer:
+        if args.offline_tokenizer:
             raise RuntimeError("offline tokenizer requested")
         preprocessor, postprocessor = make_pre_post_processors(policy_cfg=policy.config, pretrained_path=args.model_dir)
         tk_backend = "official"
@@ -334,7 +368,7 @@ def main():
     cap2 = _open_camera(args.cam2, args.fps)
     if not cap1.isOpened():
         raise RuntimeError(f"Cannot open {args.cam1}")
-    if not cap2.isOpened() and not args.single-cam-allow:
+    if not cap2.isOpened() and not args.single_cam_allow:
         raise RuntimeError(f"Cannot open {args.cam2} and single-cam not allowed")
 
     # 机器人
@@ -366,7 +400,7 @@ def main():
             ret2, f2 = cap2.read()
             if not ret1:
                 f1 = None
-            if not ret2 and not args.single-cam-allow:
+            if not ret2 and not args.single_cam_allow:
                 continue
 
             batch_in, used_cam_keys, fillers = build_batch_dynamic(f1, f2 if ret2 else None, args.task, policy=policy, state_dim=8)

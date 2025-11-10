@@ -239,8 +239,8 @@ def human_print(cam: CameraNode) -> None:
     if cam.v4l2.capabilities:
         print("Caps      : " + ", ".join(cam.v4l2.capabilities))
     if cam.v4l2.formats_ext_raw:
-        # 简要提取 PIX_FMT 行作为概览
-        fmts = re.findall(r"'([A-Z0-9]{4})'\s*:\s*\w+", cam.v4l2.formats_ext_raw)
+        # 简要提取像素格式四字符码，例如：[0]: 'GREY' (8-bit Greyscale)
+        fmts = re.findall(r"'([A-Z0-9]{4})'", cam.v4l2.formats_ext_raw)
         uniq = sorted(set(fmts))
         print("Formats   : " + ", ".join(uniq))
     if cam.opencv:
