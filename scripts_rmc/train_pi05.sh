@@ -110,9 +110,9 @@ OUTPUT_DIR="$REPO_ROOT/outputs/${RUN_NAME}_${TIMESTAMP}"
 # 数据集与模型路径（集中定义，避免重复写串）
 DATASET_REPO_ID="local/robot_manipulation_v3_xense"
 # 默认使用仓库内数据集副本，若有全局挂载，可通过 --dataset.root 覆盖
-DATASET_ROOT="$REPO_ROOT/datasets/transform_data"
+DATASET_ROOT="/data/datasets/transform_data2"
 # 预训练模型目录（含 processor 与权重）
-PRETRAINED_MODEL_PATH="lerobot/pi05_base"
+PRETRAINED_MODEL_PATH="$REPO_ROOT/outputs/pi05_training_20251106_203227/checkpoints/010000/pretrained_model"
 
 echo "=============================================="
 echo "🚀 启动训练任务: $RUN_NAME"
@@ -185,8 +185,8 @@ ACCELERATE_PRECISION="bf16"  # accelerate 支持的 bf16
 POLICY_DTYPE="bfloat16"      # lerobot 需要的 bfloat16
 PORT=29500
 STEPS=10000
-BATCH_SIZE=32
-SCHEDULER_DECAY=3000
+BATCH_SIZE=64
+SCHEDULER_DECAY=2000
 # 每 2000 步保存一次 checkpoint
 SAVE_FREQ=2000
 
