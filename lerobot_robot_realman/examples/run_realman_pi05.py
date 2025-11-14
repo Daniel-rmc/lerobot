@@ -37,14 +37,19 @@ def _extract_visual_specs_from_policy(policy) -> dict:
 
 
 def _bgr_to_model_chw(img_bgr: np.ndarray, target_chw: tuple[int, int, int]) -> np.ndarray:
+    """
+    将相机 BGR 帧转换为模型期望的 CHW、float32 且在 [0,1] 范围。
+    注意：PI05 内部会将 [0,1] 再映射为 [-1,1] 并做等比缩放+填边；
+    若直接传入 uint8 0..255，会在内部被错误地裁剪到 [-1,1]，导致全白图像 → 动作异常。
+    """
     C, H, W = target_chw
     if img_bgr is None:
-        return np.zeros((C, H, W), dtype=np.uint8)
+        return np.zeros((C, H, W), dtype=np.float32)
     if (img_bgr.shape[0], img_bgr.shape[1]) != (H, W):
         img_bgr = cv2.resize(img_bgr, (W, H), interpolation=cv2.INTER_LINEAR)
     img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
-    img_chw = np.transpose(img_rgb, (2, 0, 1))
-    return img_chw.astype(np.uint8)
+    img_chw = np.transpose(img_rgb, (2, 0, 1)).astype(np.float32) / 255.0
+    return img_chw
 
 
 def _build_state_axis_angle(robot, arm: str, obs: dict, state_dim: int = 8) -> np.ndarray:
@@ -113,7 +118,14 @@ def main():
     device = torch.device(args.device)
     policy: PI05Policy = PI05Policy.from_pretrained(args.model_dir)
     policy.to(device).eval()
-    preprocessor, postprocessor = make_pre_post_processors(policy.config)
+    # 加载训练期保存的预处理/后处理器（确保归一化方式与训练一致，如 MEAN_STD / QUANTILES 等）
+    preprocessor, postprocessor = make_pre_post_processors(policy.config, pretrained_path=args.model_dir)
+    try:
+        action_norm_mode = policy.config.normalization_mapping.get("ACTION")
+        state_norm_mode = policy.config.normalization_mapping.get("STATE")
+        print(f"[processor] loaded from {args.model_dir} | ACTION norm={action_norm_mode} STATE norm={state_norm_mode}")
+    except Exception as e:
+        print(f"[processor] normalization mapping print failed: {e}")
 
     # 2) 提取视觉输入规范：键与 (C,H,W)
     vis_specs = _extract_visual_specs_from_policy(policy)
@@ -191,7 +203,7 @@ def main():
             print(f"[infer] state(xyz+rotvec,g)={[float(x) for x in xyzr]} + {[float(x) for x in gg]} -> action={a_np.tolist()}")
 
             robot.send_action(act_dict)
-            time.sleep(0.05)
+            time.sleep(0.033)  # ~30 FPS
     except KeyboardInterrupt:
         pass
     finally:

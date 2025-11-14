@@ -1,8 +1,18 @@
 """
 实时监控摄像头（独立，不控制机械臂）：
-- 默认使用 左=/dev/video12，右=/dev/video18
-- 支持 --probe 探测、--http 浏览器查看、--show 本地窗口（容器里通常无 DISPLAY，请用 --http）
-按 q 或 Ctrl+C 退出。
+功能概览：
+    - 默认使用 左=/dev/video12，右=/dev/video18
+    - 支持任意数量的摄像头：重复使用 --cam 参数。
+    - 新增自定义标签语法：--cam /dev/video12:left --cam /dev/video18:right --cam /dev/video19:top
+    - 支持 --probe 探测、--http 浏览器查看、--show 本地窗口（容器里通常无 DISPLAY，请用 --http）
+    - 按 q 或 Ctrl+C 退出。
+
+示例：监控三个摄像头（浏览器查看）
+    python -m lerobot_robot_realman.examples.monitor_cameras \
+        --cam /dev/video12:left --cam /dev/video18:right --cam /dev/video19:top --http
+
+示例：仅探测所有 /dev/video* 设备
+    python -m lerobot_robot_realman.examples.monitor_cameras --probe
 """
 import argparse
 import time
@@ -102,17 +112,26 @@ def main():
         args.cam = [args.left, args.right]
         print(f"[info] 未指定 --cam，使用默认: left={args.left}, right={args.right}")
 
-    # 打开摄像头
+    # 打开摄像头（支持 /dev/videoX:label 语法）
     cams, labels = [], []
-    for idx, c in enumerate(args.cam):
+    for idx, spec in enumerate(args.cam):
+        if ":" in spec:
+            dev_part, user_label = spec.split(":", 1)
+        else:
+            dev_part, user_label = spec, None
+        # 解析设备
         try:
-            ci = int(c); label = f"/dev/video{ci}"
+            ci = int(dev_part)
+            dev_display = f"/dev/video{ci}"
         except ValueError:
-            ci = c; label = str(c)
+            ci = dev_part
+            dev_display = str(dev_part)
         cap = open_cam(ci, args.width, args.height, args.fps)
         cams.append(cap)
-        role = "left" if idx == 0 else ("right" if idx == 1 else f"cam{idx}")
-        labels.append(f"{role}:{label}")
+        # 标签优先使用用户自定义，否则按位置给缺省角色
+        default_role = "left" if idx == 0 else ("right" if idx == 1 else f"cam{idx}")
+        final_label = user_label if user_label else default_role
+        labels.append(f"{final_label}:{dev_display}")
 
     mjpeg = None
     if args.http:

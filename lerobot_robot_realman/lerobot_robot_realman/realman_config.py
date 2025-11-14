@@ -16,7 +16,7 @@ class RealmanRobotConfig(RobotConfig):
     left_ip: str = "192.168.0.18"
     right_ip: str = "192.168.0.19"
     port: int = 8080
-    arm: str = "right_arm"  # 控制单臂，可选 left_arm/right_arm
+    arm: str = "left_arm"  # 控制单臂，可选 left_arm/right_arm
     use_dual: bool = False
     cameras: Dict[str, SimpleCameraConfig] = field(default_factory=lambda: {
         "cam_1": SimpleCameraConfig(index_or_path=2, fps=30, width=640, height=480),
