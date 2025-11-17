@@ -119,7 +119,6 @@ class TokenizerProcessorStep(ObservationProcessorStep):
         complementary_data = transition.get(TransitionKey.COMPLEMENTARY_DATA)
         if complementary_data is None:
             raise ValueError("Complementary data is None so no task can be extracted from it")
-
         task = complementary_data[self.task_key]
         if task is None:
             raise ValueError("Task extracted from Complementary data is None")

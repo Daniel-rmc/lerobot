@@ -35,6 +35,9 @@ class DatasetConfig:
     use_imagenet_stats: bool = True
     video_backend: str = field(default_factory=get_safe_default_codec)
     streaming: bool = False
+    # 读取视频帧的时间容差（秒）。当采样时间与实际可解码时间差超过容差时会报错。
+    # 有些数据集的时间戳存在抖动或编码关键帧间隔较大，建议将其调大，例如 0.02。
+    tolerance_s: float = 1e-4
 
 
 @dataclass

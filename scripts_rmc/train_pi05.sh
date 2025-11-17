@@ -20,6 +20,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 ########################################
 GPU_REQUESTED=1  # 默认 1 张卡
 VALID_ARG=false
+USER_GPU_IDS=""   # 新增：用户指定的物理 GPU 索引（逗号分隔）
+FAST_MODE=false    # 新增：快速模式，关闭 compile 与 gradient checkpointing 提升速度
 
 for arg in "$@"; do
   case $arg in
@@ -27,17 +29,29 @@ for arg in "$@"; do
       GPU_REQUESTED="${arg#*=}"
       VALID_ARG=true
       ;;
+    --gpu_ids=*)
+      USER_GPU_IDS="${arg#*=}"
+      VALID_ARG=true
+      ;;
+    --gpu_id=*|--gpu=*)
+      USER_GPU_IDS="${arg#*=}"
+      GPU_REQUESTED=1
+      VALID_ARG=true
+      ;;
+    --fast|--fast_mode)
+      FAST_MODE=true
+      VALID_ARG=true
+      ;;
     --help|-h)
-      echo "用法: $0 [--gpu_num=N]"
-      echo "示例: $0 --gpu_num=2"
-      echo
-      echo "说明:"
-      echo "  --gpu_num 指定训练使用的 GPU 数量（默认 1）"
+      echo "用法: $0 [--gpu_num=N] [--gpu_ids=ID[,ID2,...]] [--fast]"
+      echo "示例: 单卡用指定卡 --> $0 --gpu_id=1"
+      echo "      多卡指定集合 --> $0 --gpu_ids=0,2"
+      echo "      快速模式     --> $0 --fast     # 关闭编译与梯度检查点以提速"
       exit 0
       ;;
     *)
       echo "❌ 未知参数: ${arg}"
-      echo "👉 正确写法示例: --gpu_num=2"
+      echo "👉 正确写法示例: --gpu_num=2 或 --gpu_id=1 / --gpu_ids=0,2 / --fast"
       exit 1
       ;;
   esac
@@ -80,20 +94,40 @@ fi
 echo "✅ 检测到 ${GPU_COUNT} 张 GPU，可用设备如下："
 nvidia-smi --query-gpu=index,name,memory.total,memory.used --format=csv,noheader
 
-# 自动选显存最空闲的 N 张 GPU
-FREE_GPUS=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | \
-  awk '{print NR-1 " " $1}' | sort -k2 -n | head -n"${GPU_REQUESTED}" | \
-  awk '{print $1}' | tr '\n' ',' | sed 's/,$//')
+# 选择要用的物理 GPU 索引集合
+if [ -n "$USER_GPU_IDS" ]; then
+  USED_GPUS="$(echo "$USER_GPU_IDS" | tr -d '[:space:]')"
+  if ! [[ "$USED_GPUS" =~ ^[0-9]+(,[0-9]+)*$ ]]; then
+    echo "❌ 参数 --gpu_ids 格式错误，应为逗号分隔的索引，如 --gpu_ids=0,2"
+    exit 1
+  fi
+  IFS=',' read -r -a GPU_IDX_ARR <<< "$USED_GPUS"
+  for idx in "${GPU_IDX_ARR[@]}"; do
+    if [ "$idx" -lt 0 ] || [ "$idx" -ge "$GPU_COUNT" ]; then
+      echo "❌ 指定 GPU 索引 $idx 越界（0..$((GPU_COUNT-1))）"
+      exit 1
+    fi
+  done
+  GPU_REQUESTED=${#GPU_IDX_ARR[@]}
+else
+  # 自动选显存最空闲的 N 张
+  USED_GPUS=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | \
+    awk '{print NR-1 " " $1}' | sort -k2 -n | head -n"${GPU_REQUESTED}" | \
+    awk '{print $1}' | tr '\n' ',' | sed 's/,$//')
+fi
 
-export CUDA_VISIBLE_DEVICES="$FREE_GPUS"
+export CUDA_VISIBLE_DEVICES="$USED_GPUS"
 NUM_PROCESSES="$GPU_REQUESTED"
 
+# 单卡用 cuda:0，多卡用 cuda（交给 accelerate 分配）
 if [ "$NUM_PROCESSES" -eq 1 ]; then
   DEVICE="cuda:0"
-  echo "🟢 单卡训练，使用 GPU ID: ${FREE_GPUS}"
+  POLICY_DEVICE_ARG="--policy.device=cuda:0"
+  echo "🟢 单卡训练，使用 GPU ID: ${USED_GPUS}"
 else
   DEVICE="cuda"
-  echo "🟢 多卡并行训练，GPU IDs: ${FREE_GPUS}"
+  POLICY_DEVICE_ARG="--policy.device=cuda"
+  echo "🟢 多卡并行训练，GPU IDs: ${USED_GPUS}"
 fi
 
 echo "📊 检测到 ${GPU_COUNT} 张 GPU，计划使用 ${NUM_PROCESSES} 张进行训练"
@@ -103,16 +137,16 @@ echo
 #############################
 # 🧩 基础配置
 #############################
-RUN_NAME="pi05_training"
+RUN_NAME="pi0_training"
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 OUTPUT_DIR="$REPO_ROOT/outputs/${RUN_NAME}_${TIMESTAMP}"
 
 # 数据集与模型路径（集中定义，避免重复写串）
 DATASET_REPO_ID="local/robot_manipulation_v3_xense"
 # 默认使用仓库内数据集副本，若有全局挂载，可通过 --dataset.root 覆盖
-DATASET_ROOT="/data/datasets/transform_data2"
+DATASET_ROOT="/workspace/lerobot/datasets/transform_data2"
 # 预训练模型目录（含 processor 与权重）
-PRETRAINED_MODEL_PATH="$REPO_ROOT/outputs/pi05_training_20251106_203227/checkpoints/010000/pretrained_model"
+PRETRAINED_MODEL_PATH="lerobot/pi0_base"
 
 echo "=============================================="
 echo "🚀 启动训练任务: $RUN_NAME"
@@ -189,6 +223,19 @@ BATCH_SIZE=64
 SCHEDULER_DECAY=2000
 # 每 2000 步保存一次 checkpoint
 SAVE_FREQ=2000
+# 日志与数据加载（可按需调整）
+LOG_FREQ=200
+NUM_WORKERS=8
+
+# 根据 FAST_MODE 设置编译与梯度检查点
+if [ "$FAST_MODE" = true ]; then
+  POLICY_COMPILE_ARG="--policy.compile_model=false"
+  POLICY_GC_ARG="--policy.gradient_checkpointing=false"
+  echo "⚡ 启用快速模式：关闭 compile 与 gradient checkpointing"
+else
+  POLICY_COMPILE_ARG="--policy.compile_model=true"
+  POLICY_GC_ARG="--policy.gradient_checkpointing=true"
+fi
 
 #############################
 # 启动训练进行检测
@@ -201,22 +248,25 @@ accelerate launch \
   "$REPO_ROOT/src/lerobot/scripts/lerobot_train.py" \
   --dataset.repo_id="${DATASET_REPO_ID}" \
   --dataset.root="${DATASET_ROOT}" \
-  --policy.type="pi05" \
+  --policy.type="pi0" \
   --output_dir="$OUTPUT_DIR" \
   --job_name="${RUN_NAME}_${TIMESTAMP}" \
-  --policy.repo_id="rmc_pi05" \
+  --policy.repo_id="rmc_pi0" \
   --policy.push_to_hub=false \
   --policy.pretrained_path="${PRETRAINED_MODEL_PATH}" \
-  --policy.compile_model=true \
-  --policy.gradient_checkpointing=true \
+  $POLICY_COMPILE_ARG \
+  $POLICY_GC_ARG \
   --wandb.enable=true \
   --wandb.notes="run_${RUN_NAME}_${TIMESTAMP}" \
   --policy.dtype="$POLICY_DTYPE" \
   --steps="$STEPS" \
   --eval_freq=1000 \
+  --log_freq="$LOG_FREQ" \
+  --num_workers="$NUM_WORKERS" \
+  --save_checkpoint=true \
   --save_freq="$SAVE_FREQ" \
   --policy.scheduler_decay_steps="$SCHEDULER_DECAY" \
-  --policy.device="$DEVICE" \
+  $POLICY_DEVICE_ARG \
   --batch_size="$BATCH_SIZE" \
   --policy.normalization_mapping='{"ACTION": "MEAN_STD", "STATE": "MEAN_STD", "VISUAL": "IDENTITY"}'
 
