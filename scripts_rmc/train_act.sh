@@ -129,7 +129,7 @@ OUTPUT_DIR="$REPO_ROOT/outputs/${RUN_NAME}_${TIMESTAMP}"
 
 # 数据集（自采本地数据集）
 DATASET_REPO_ID="local/robot_manipulation_v3_xense"   # 你的本地/自采数据集标识
-DATASET_ROOT="/workspace/lerobot/datasets/transform_data2"   # 宿主/容器内路径，按需修改
+DATASET_ROOT="/workspace/lerobot/datasets/transform_topview"   # 宿主/容器内路径，按需修改
 # 图像增强保持默认：不在脚本中显式覆盖 enable 标志（用户需求）
 
 # ACT 超参数（保守默认，建议先用默认跑通）

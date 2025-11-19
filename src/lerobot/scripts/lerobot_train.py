@@ -281,6 +281,13 @@ def train(cfg: TrainPipelineConfig, accelerator: Accelerator | None = None):
         shuffle = True
         sampler = None
 
+    import os
+    # 允许通过环境变量调优 DataLoader 预取，默认 4
+    try:
+        _prefetch = int(os.getenv("LERO_PREFETCH_FACTOR", "4"))
+    except Exception:
+        _prefetch = 4
+
     dataloader = torch.utils.data.DataLoader(
         dataset,
         num_workers=cfg.num_workers,
@@ -289,8 +296,8 @@ def train(cfg: TrainPipelineConfig, accelerator: Accelerator | None = None):
         sampler=sampler,
         pin_memory=device.type == "cuda",
         drop_last=False,
-        # 提升预取与持久 worker，显著降低 dataloading_s
-        prefetch_factor=4 if cfg.num_workers > 0 else None,
+        # 提升预取与持久 worker，显著降低 dataloading_s（可通过 LERO_PREFETCH_FACTOR 覆盖）
+        prefetch_factor=_prefetch if cfg.num_workers > 0 else None,
         persistent_workers=cfg.num_workers > 0,
     )
 

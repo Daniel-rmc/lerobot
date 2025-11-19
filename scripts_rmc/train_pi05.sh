@@ -137,16 +137,16 @@ echo
 #############################
 # 🧩 基础配置
 #############################
-RUN_NAME="pi0_training"
+RUN_NAME="pi05_training"
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 OUTPUT_DIR="$REPO_ROOT/outputs/${RUN_NAME}_${TIMESTAMP}"
 
 # 数据集与模型路径（集中定义，避免重复写串）
-DATASET_REPO_ID="local/robot_manipulation_v3_xense"
-# 默认使用仓库内数据集副本，若有全局挂载，可通过 --dataset.root 覆盖
-DATASET_ROOT="/workspace/lerobot/datasets/transform_data2"
+DATASET_REPO_ID="local/robot_manipulation_v3_xense_topview"
+# 三相机数据集根目录（与 train_smolvla.sh 保持一致）
+DATASET_ROOT="/workspace/lerobot/datasets/transform_topview"
 # 预训练模型目录（含 processor 与权重）
-PRETRAINED_MODEL_PATH="lerobot/pi0_base"
+PRETRAINED_MODEL_PATH="lerobot/pi05_base"
 
 echo "=============================================="
 echo "🚀 启动训练任务: $RUN_NAME"
@@ -218,14 +218,14 @@ fi
 ACCELERATE_PRECISION="bf16"  # accelerate 支持的 bf16
 POLICY_DTYPE="bfloat16"      # lerobot 需要的 bfloat16
 PORT=29500
-STEPS=10000
+STEPS=50000
 BATCH_SIZE=64
 SCHEDULER_DECAY=2000
 # 每 2000 步保存一次 checkpoint
 SAVE_FREQ=2000
 # 日志与数据加载（可按需调整）
 LOG_FREQ=200
-NUM_WORKERS=8
+NUM_WORKERS=32
 
 # 根据 FAST_MODE 设置编译与梯度检查点
 if [ "$FAST_MODE" = true ]; then
@@ -248,12 +248,16 @@ accelerate launch \
   "$REPO_ROOT/src/lerobot/scripts/lerobot_train.py" \
   --dataset.repo_id="${DATASET_REPO_ID}" \
   --dataset.root="${DATASET_ROOT}" \
-  --policy.type="pi0" \
+  --dataset.tolerance_s=0.00001 \
+  --rename_map='{"observation.images.left_camera":"observation.images.camera1","observation.images.right_camera":"observation.images.camera2","observation.images.topview_camera":"observation.images.camera3"}' \
+  --policy.type="pi05" \
   --output_dir="$OUTPUT_DIR" \
   --job_name="${RUN_NAME}_${TIMESTAMP}" \
-  --policy.repo_id="rmc_pi0" \
+  --policy.repo_id="local/pi05_training" \
   --policy.push_to_hub=false \
   --policy.pretrained_path="${PRETRAINED_MODEL_PATH}" \
+  --policy.input_features='{"observation.state":{"type":"STATE","shape":[8]},"observation.images.camera1":{"type":"VISUAL","shape":[3,224,224]},"observation.images.camera2":{"type":"VISUAL","shape":[3,224,224]},"observation.images.camera3":{"type":"VISUAL","shape":[3,224,224]}}' \
+  --policy.output_features='{"action":{"type":"ACTION","shape":[7]}}' \
   $POLICY_COMPILE_ARG \
   $POLICY_GC_ARG \
   --wandb.enable=true \
