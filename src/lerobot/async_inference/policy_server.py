@@ -346,6 +346,34 @@ class PolicyServer(services_pb2_grpc.AsyncInferenceServicer):
             self.lerobot_features,
             self.policy_image_features,
         )
+        # Align observation.state dims to policy expectation before preprocessing Daniel_rmc
+        try:
+            state_key = "observation.state"
+            if state_key in observation and hasattr(self, "policy") and hasattr(self.policy, "config"):
+                expected_dim = None
+                cfg = self.policy.config
+                input_feats = getattr(cfg, "input_features", None)
+                if isinstance(input_feats, dict) and state_key in input_feats:
+                    feat = input_feats[state_key]
+                    if hasattr(feat, "shape"):
+                        expected_dim = int(feat.shape[0])
+                    elif isinstance(feat, dict) and "shape" in feat:
+                        expected_dim = int(feat["shape"][0])
+                if expected_dim is not None:
+                    st = observation[state_key]
+                    if st.ndim == 1:
+                        st = st.unsqueeze(0)
+                    cur_dim = st.shape[1]
+                    if cur_dim < expected_dim:
+                        pad = torch.zeros((st.shape[0], expected_dim - cur_dim), dtype=st.dtype, device=st.device)
+                        st = torch.cat([st, pad], dim=1)
+                        self.logger.debug(f"Padded observation.state from {cur_dim} -> {expected_dim}")
+                    elif cur_dim > expected_dim:
+                        st = st[:, :expected_dim]
+                        self.logger.debug(f"Truncated observation.state from {cur_dim} -> {expected_dim}")
+                    observation[state_key] = st
+        except Exception as e:
+            self.logger.warning(f"Could not align observation.state dims: {e}")
         prepare_time = time.perf_counter() - start_prepare
 
         """2. Apply preprocessor"""
