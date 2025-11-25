@@ -80,11 +80,10 @@ class RealmanRobot(Robot):
             feats[cam_key] = (cam_cfg.height, cam_cfg.width, 3)
         return feats
 
-    def action_features(self) -> dict:
+    @property
+    def action_features(self) -> list[str]:
         # 与策略的 7 维输出对齐：6 维位姿/关节增量 + 1 维夹爪
-        base = {f"a{i}": float for i in range(6)}
-        base["grip"] = float
-        return base
+        return [f"a{i}" for i in range(6)] + ["grip"]
 
     # ============ 连接 ============
     @property

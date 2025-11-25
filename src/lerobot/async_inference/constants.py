@@ -26,4 +26,13 @@ DEFAULT_OBS_QUEUE_TIMEOUT = 2
 SUPPORTED_POLICIES = ["act", "smolvla", "diffusion", "tdmpc", "vqbet", "pi0", "pi05"]
 
 # TODO: Add all other robots
-SUPPORTED_ROBOTS = ["so100_follower", "so101_follower", "bi_so100_follower"]
+# Extendable robot types supported by async client CLI checks
+# Include core follower robots and Realman integrations
+SUPPORTED_ROBOTS = [
+	"so100_follower",
+	"so101_follower",
+	"bi_so100_follower",
+	# Realman robots (core and plugin)
+	"realman",
+	"realman_robot",
+]
