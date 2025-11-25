@@ -104,6 +104,7 @@ def main():
     ap.add_argument("--action-mode", choices=["osc_delta", "joint_delta"], default="osc_delta")
     ap.add_argument("--cam1", default="/dev/video12", help="左手RGB摄像头设备路径 (默认 /dev/video12)")
     ap.add_argument("--cam2", default="/dev/video18", help="右手RGB摄像头设备路径 (默认 /dev/video18)")
+    ap.add_argument("--cam3", default="/dev/video24", help="topview RGB摄像头设备路径 (默认 /dev/video24)")
     # 初始化选项：默认执行初始化，可用 --no-init 关闭
     ap.add_argument("--init", dest="do_init", action="store_true")
     ap.add_argument("--no-init", dest="do_init", action="store_false")
@@ -112,7 +113,7 @@ def main():
     ap.add_argument("--init-both", action="store_true", help="启动时同时恢复左右臂初始位姿")
     args = ap.parse_args()
 
-    print(f"[cfg] 使用相机: cam1={args.cam1} (左), cam2={args.cam2} (右)")
+    print(f"[cfg] 使用相机: cam1={args.cam1} (左), cam2={args.cam2} (右), cam3={args.cam3}")
 
     # 1) 加载策略与预处理/后处理
     device = torch.device(args.device)
@@ -140,6 +141,8 @@ def main():
         cam_cfgs["cam_1"] = SimpleCameraConfig(index_or_path=args.cam1, width=640, height=480, fps=30)
     if args.cam2:
         cam_cfgs["cam_2"] = SimpleCameraConfig(index_or_path=args.cam2, width=640, height=480, fps=30)
+    if args.cam3:
+        cam_cfgs["cam_3"] = SimpleCameraConfig(index_or_path=args.cam3, width=640, height=480, fps=30)
     robot_cfg = RealmanRobotConfig(
         arm=args.arm,
         cameras=cam_cfgs,

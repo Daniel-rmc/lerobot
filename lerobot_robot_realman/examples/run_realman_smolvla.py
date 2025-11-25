@@ -2,10 +2,10 @@
 示例：使用 RealmanRobot + SmolVLA 策略做在线推理，并下发到真机。
 
 用法：
-  python -m lerobot_robot_realman.examples.run_realman_smolvla \
-    --model-dir /path/to/smolvla_model_dir \
-    --arm left_arm --action-mode osc_delta --device cuda \
-    --cam1 /dev/video12 --cam2 /dev/video18
+    python -m lerobot_robot_realman.examples.run_realman_smolvla \
+        --model-dir /path/to/smolvla_model_dir \
+        --arm left_arm --action-mode osc_delta --device cuda \
+        --cam1 /dev/video12 --cam2 /dev/video18 --cam3 /dev/video4
 """
 
 import argparse
@@ -101,8 +101,9 @@ def main():
     ap.add_argument("--device", default=("cuda" if torch.cuda.is_available() else "cpu"))
     ap.add_argument("--arm", choices=["left_arm", "right_arm"], default="left_arm")
     ap.add_argument("--action-mode", choices=["osc_delta", "joint_delta"], default="osc_delta")
-    ap.add_argument("--cam1", default="/dev/video12", help="左手RGB摄像头设备路径 (默认 /dev/video12)")
-    ap.add_argument("--cam2", default="/dev/video18", help="右手RGB摄像头设备路径 (默认 /dev/video18)")
+    ap.add_argument("--cam1", default="/dev/video12", help="左手RGB摄像头设备路径 (默认 /dev/video12) -> camera1")
+    ap.add_argument("--cam2", default="/dev/video18", help="右手RGB摄像头设备路径 (默认 /dev/video18) -> camera2")
+    ap.add_argument("--cam3", default=None, help="第三路RGB摄像头 (top/辅助) -> camera3")
     # 初始化选项：默认执行初始化，可用 --no-init 关闭
     ap.add_argument("--init", dest="do_init", action="store_true")
     ap.add_argument("--no-init", dest="do_init", action="store_false")
@@ -110,7 +111,7 @@ def main():
     ap.add_argument("--init-both", action="store_true", help="启动时同时恢复左右臂初始位姿")
     args = ap.parse_args()
 
-    print(f"[cfg] 使用相机: cam1={args.cam1} (左), cam2={args.cam2} (右)")
+    print(f"[cfg] 使用相机: cam1={args.cam1} (camera1), cam2={args.cam2} (camera2), cam3={args.cam3} (camera3)")
 
     # 1) 加载策略与预处理/后处理（对齐训练目录）
     device = torch.device(args.device)
@@ -137,6 +138,8 @@ def main():
         cam_cfgs["cam_1"] = SimpleCameraConfig(index_or_path=args.cam1, width=640, height=480, fps=30)
     if args.cam2:
         cam_cfgs["cam_2"] = SimpleCameraConfig(index_or_path=args.cam2, width=640, height=480, fps=30)
+    if args.cam3:
+        cam_cfgs["cam_3"] = SimpleCameraConfig(index_or_path=args.cam3, width=640, height=480, fps=30)
     robot_cfg = RealmanRobotConfig(
         arm=args.arm,
         cameras=cam_cfgs,
@@ -166,17 +169,18 @@ def main():
 
             # 5) 构造 batch：视觉与状态
             batch = {"task": "Place the cylinder into the circle hole in the first row."}
-            cam_frames = []
-            if "cam_1" in obs:
-                cam_frames.append(obs["cam_1"])  # BGR
-            if "cam_2" in obs:
-                cam_frames.append(obs["cam_2"])
-            # 按策略视觉键顺序填充图像（不足用 None 占位）
-            while len(cam_frames) < len(vis_keys):
-                cam_frames.append(None)
-            for i, k in enumerate(vis_keys):
-                C, H, W = vis_specs[k]
-                img_chw = _bgr_to_model_chw(cam_frames[i], (C, H, W))
+            # 显式将 camera1/2/3 绑定到 cam_1/2/3，避免顺序错位
+            key_to_frame = {}
+            if "observation.images.camera1" in vis_specs and "cam_1" in obs:
+                key_to_frame["observation.images.camera1"] = obs["cam_1"]
+            if "observation.images.camera2" in vis_specs and "cam_2" in obs:
+                key_to_frame["observation.images.camera2"] = obs["cam_2"]
+            if "observation.images.camera3" in vis_specs and "cam_3" in obs:
+                key_to_frame["observation.images.camera3"] = obs["cam_3"]
+            # 其他视觉键（如 empty_camera_*）或缺失用 None 占位
+            for k, (C, H, W) in vis_specs.items():
+                img_bgr = key_to_frame.get(k)
+                img_chw = _bgr_to_model_chw(img_bgr, (C, H, W))
                 batch[k] = torch.from_numpy(img_chw).unsqueeze(0).to(device)
 
             state_np = _build_state_axis_angle(robot, args.arm, obs, state_dim=8)
