@@ -13,7 +13,11 @@ import time
 import numpy as np
 import torch
 import cv2
+import logging
 from scipy.spatial.transform import Rotation as R
+import yaml
+from pathlib import Path as _Path
+# CameraManager not used here; use direct VideoCapture from device paths instead
 
 from lerobot.policies.factory import make_pre_post_processors
 from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
@@ -45,8 +49,11 @@ def _bgr_to_model_chw(img_bgr: np.ndarray, target_chw: tuple[int, int, int]) -> 
     C, H, W = target_chw
     if img_bgr is None:
         return np.zeros((C, H, W), dtype=np.float32)
-    if (img_bgr.shape[0], img_bgr.shape[1]) != (H, W):
-        img_bgr = cv2.resize(img_bgr, (W, H), interpolation=cv2.INTER_LINEAR)
+    in_h, in_w = int(img_bgr.shape[0]), int(img_bgr.shape[1])
+    if (in_h, in_w) != (H, W):
+        # 使用和 CameraManager 一致的缩放策略: downsample 用 INTER_AREA, upsample 用 INTER_LINEAR
+        interp = cv2.INTER_AREA if (in_h >= H and in_w >= W) else cv2.INTER_LINEAR
+        img_bgr = cv2.resize(img_bgr, (W, H), interpolation=interp)
     img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
     img_chw = np.transpose(img_rgb, (2, 0, 1)).astype(np.float32) / 255.0
     return img_chw
@@ -95,6 +102,24 @@ def _build_state_axis_angle(robot, arm: str, obs: dict, state_dim: int = 8) -> n
     return s.astype(np.float32)[:state_dim]
 
 
+def is_valid_frame(img: np.ndarray, var_thresh: float) -> bool:
+    """使用灰度方差判断帧是否为有效图像（用于过滤启动时的单色占位帧）。
+
+    当方差小于阈值时认为帧无效（例如单色或占位帧）。
+    """
+    if img is None:
+        return False
+    try:
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        return float(gray.var()) >= float(var_thresh)
+    except Exception:
+        return True
+
+
+# Initialization helpers removed — the script assumes the robot arms are already initialized
+# before running. Any initialization logic is expected to be handled externally.
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model-dir", required=True)
@@ -104,42 +129,53 @@ def main():
     ap.add_argument("--cam1", default="/dev/video12", help="左手RGB摄像头设备路径 (默认 /dev/video12) -> camera1")
     ap.add_argument("--cam2", default="/dev/video18", help="右手RGB摄像头设备路径 (默认 /dev/video18) -> camera2")
     ap.add_argument("--cam3", default=None, help="第三路RGB摄像头 (top/辅助) -> camera3")
-    # 初始化选项：默认执行初始化，可用 --no-init 关闭
-    ap.add_argument("--init", dest="do_init", action="store_true")
-    ap.add_argument("--no-init", dest="do_init", action="store_false")
-    ap.set_defaults(do_init=True)
-    ap.add_argument("--init-both", action="store_true", help="启动时同时恢复左右臂初始位姿")
+    # NOTE: initialization is performed externally; do not include init CLI options here.
+    ap.add_argument("--save-frame", action="store_true", help="Capture one frame from each data camera, save to outputs/captured_images and exit")
+    ap.add_argument("--dump-frames", action="store_true", help="持续保存推理循环中使用的每一路相机帧到 outputs/captured_images/inference_frames")
+    ap.add_argument("--dump-every", type=int, default=1, help="当启用 --dump-frames 时，每隔 N 次推理保存一次帧 (默认 1)")
+    ap.add_argument("--no-model", action="store_true", help="跳过加载模型，仅运行相机读取/保存（用于仅抓帧调试）")
+    ap.add_argument("--dump-count", type=int, default=2, help="当使用 --no-model 且启用 --dump-frames 时，保存多少次循环的帧后退出（默认 2）")
+    ap.add_argument('--warmup', type=int, default=3, help='暖机尝试次数/丢弃帧数（默认 3）')
+    ap.add_argument('--var-thresh', type=float, default=5.0, help='灰度方差阈值判断帧是否有效（默认 5.0）')
+    ap.add_argument('--dump-batch-images', action='store_true', help='保存构建 batch 时的视觉输入图像到 outputs/captured_images/batch_images')
+    ap.add_argument('--batch-dump-every', type=int, default=1, help='当启用 --dump-batch-images 时，每隔 N 次推理保存一次 (默认 1)')
+    ap.add_argument('--batch-dump-count', type=int, default=2, help='当启用 --dump-batch-images 时，保存多少次循环后退出（默认 2）')
     args = ap.parse_args()
 
     print(f"[cfg] 使用相机: cam1={args.cam1} (camera1), cam2={args.cam2} (camera2), cam3={args.cam3} (camera3)")
 
     # 1) 加载策略与预处理/后处理（对齐训练目录）
     device = torch.device(args.device)
-    policy: SmolVLAPolicy = SmolVLAPolicy.from_pretrained(args.model_dir)
-    policy.to(device).eval()
-    preprocessor, postprocessor = make_pre_post_processors(policy.config, pretrained_path=args.model_dir)
-    try:
-        action_norm_mode = policy.config.normalization_mapping.get("ACTION")
-        state_norm_mode = policy.config.normalization_mapping.get("STATE")
-        print(f"[processor] loaded from {args.model_dir} | ACTION norm={action_norm_mode} STATE norm={state_norm_mode}")
-    except Exception as e:
-        print(f"[processor] normalization mapping print failed: {e}")
+    if not getattr(args, 'no_model', False):
+        policy: SmolVLAPolicy = SmolVLAPolicy.from_pretrained(args.model_dir)
+        policy.to(device).eval()
+        preprocessor, postprocessor = make_pre_post_processors(policy.config, pretrained_path=args.model_dir)
+        try:
+            action_norm_mode = policy.config.normalization_mapping.get("ACTION")
+            state_norm_mode = policy.config.normalization_mapping.get("STATE")
+            print(f"[processor] loaded from {args.model_dir} | ACTION norm={action_norm_mode} STATE norm={state_norm_mode}")
+        except Exception as e:
+            print(f"[processor] normalization mapping print failed: {e}")
+    else:
+        # no-model mode: provide simple passthroughs so rest of code can run if needed
+        policy = None
+        preprocessor = lambda x: x
+        postprocessor = lambda x: x
 
     # 2) 提取视觉输入规范：键与 (C,H,W)
-    vis_specs = _extract_visual_specs_from_policy(policy)
-    vis_keys = list(vis_specs.keys())
-    if not vis_keys:
-        raise RuntimeError("策略未声明任何视觉输入键，请检查模型配置 input_features 中的 VISUAL 类型条目。")
-    print(f"[cfg] 视觉输入键: {vis_keys} -> {vis_specs}")
+    if policy is None:
+        vis_specs = {}
+        vis_keys = []
+        print("[cfg] no-model mode: skipping visual spec extraction")
+    else:
+        vis_specs = _extract_visual_specs_from_policy(policy)
+        vis_keys = list(vis_specs.keys())
+        if not vis_keys:
+            raise RuntimeError("策略未声明任何视觉输入键，请检查模型配置 input_features 中的 VISUAL 类型条目。")
+        print(f"[cfg] 视觉输入键: {vis_keys} -> {vis_specs}")
 
-    # 3) 实例化机器人与相机
+    # 3) 实例化机器人（不在此处打开本地摄像头），图像由 Realman_video 的 CameraManager 提供
     cam_cfgs = {}
-    if args.cam1:
-        cam_cfgs["cam_1"] = SimpleCameraConfig(index_or_path=args.cam1, width=640, height=480, fps=30)
-    if args.cam2:
-        cam_cfgs["cam_2"] = SimpleCameraConfig(index_or_path=args.cam2, width=640, height=480, fps=30)
-    if args.cam3:
-        cam_cfgs["cam_3"] = SimpleCameraConfig(index_or_path=args.cam3, width=640, height=480, fps=30)
     robot_cfg = RealmanRobotConfig(
         arm=args.arm,
         cameras=cam_cfgs,
@@ -148,24 +184,171 @@ def main():
     robot = make_robot_from_config(robot_cfg)
     robot.connect()
 
-    # 4) 初始化（若底层驱动不兼容，可用 --no-init 跳过）
-    if args.do_init and getattr(robot, "_controller", None) is not None:
-        def _init_one(arm_name: str):
-            try:
-                ok = robot._controller.initialize_arm_pose(arm_name)
-                time.sleep(0.5)
-                print(f"[init] initialize_arm_pose({arm_name}) => {ok}")
-            except Exception as e:
-                print(f"[init] 初始化 {arm_name} 失败(跳过): {e}")
-        if args.init_both:
-            for arm_name in ("left_arm", "right_arm"):
-                _init_one(arm_name)
-        else:
-            _init_one(args.arm)
+    # Initialization removed: robot is expected to be pre-initialized before running this script.
 
+    # 使用本机 VideoCapture 代替 CameraManager：
+    # 1) 可选地读取 recording_config.yaml 获取 process sizes（用于 resize）
+    cam_proc_sizes = {}
+    cfg_path = _Path.cwd() / "Realman_video" / "recording_config.yaml"
+    if cfg_path.exists():
+        try:
+            rcfg = yaml.safe_load(cfg_path.read_text()) or {}
+            cams_cfg = rcfg.get('cameras', {})
+            for cam_name, cam_cfg in cams_cfg.items():
+                pw = int(cam_cfg.get('process_width', cam_cfg.get('width', cam_cfg.get('capture_width', 0))))
+                ph = int(cam_cfg.get('process_height', cam_cfg.get('height', cam_cfg.get('capture_height', 0))))
+                if pw > 0 and ph > 0:
+                    cam_proc_sizes[cam_name] = (ph, pw)
+            print(f"[cfg] loaded process sizes for cameras: {list(cam_proc_sizes.keys())}")
+        except Exception:
+            cam_proc_sizes = {}
+
+    # 打开本机摄像头
+    caps = {}
+    for key, dev in (('cam_1', args.cam1), ('cam_2', args.cam2), ('cam_3', args.cam3)):
+        if dev:
+            cap = cv2.VideoCapture(dev)
+            if not cap.isOpened():
+                print(f"Warning: cannot open device {dev} for {key}")
+                continue
+            try:
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+            except Exception:
+                pass
+            caps[key] = cap
+
+    # 暖机：尝试多次读取每个设备以等待有效帧（避免首帧为占位色）
+    if args.warmup and args.warmup > 0 and len(caps) > 0:
+        print(f"Warmup: attempting up to {args.warmup} reads to get valid frames (var_thresh={args.var_thresh})")
+        valid_keys = set()
+        for attempt in range(args.warmup):
+            for key, cap in caps.items():
+                try:
+                    ret, frame = cap.read()
+                except Exception:
+                    ret, frame = False, None
+                if not ret or frame is None:
+                    continue
+                if is_valid_frame(frame, args.var_thresh):
+                    valid_keys.add(key)
+            if valid_keys and len(valid_keys) >= len(caps):
+                break
+            time.sleep(0.05)
+        print(f"Warmup done, valid cameras: {sorted(list(valid_keys))}")
+
+    def _read_and_maybe_resize_from_cap(cap, cfg_name=None):
+        try:
+            ret, img = cap.read()
+        except Exception:
+            return None
+        if not ret or img is None:
+            return None
+        proc = cam_proc_sizes.get(cfg_name) if cfg_name is not None else None
+        if proc is None:
+            return img
+        ph, pw = proc
+        h, w = int(img.shape[0]), int(img.shape[1])
+        if (h, w) == (ph, pw):
+            return img
+        interp = cv2.INTER_AREA if (h >= ph and w >= pw) else cv2.INTER_LINEAR
+        try:
+            return cv2.resize(img, (pw, ph), interpolation=interp)
+        except Exception:
+            return img
+
+    # 如果只需要抓帧（不加载模型），执行轻量循环后退出
+    if getattr(args, 'no_model', False):
+        saved_iters = 0
+        step = 0
+        try:
+            while saved_iters < int(getattr(args, 'dump_count', 2)):
+                obs = {}
+                # 读取每个打开的 cap
+                for k in ('cam_1', 'cam_2', 'cam_3'):
+                    cap = caps.get(k)
+                    cfg_name = 'left_camera' if k == 'cam_1' else ('right_camera' if k == 'cam_2' else 'topview_camera')
+                    if cap:
+                        obs[k] = _read_and_maybe_resize_from_cap(cap, cfg_name)
+                    else:
+                        obs[k] = None
+
+                if getattr(args, 'dump_frames', False) and (step % max(1, int(getattr(args, 'dump_every', 1)))) == 0:
+                    out_dir = _Path.cwd() / "outputs" / "captured_images" / "inference_frames"
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    ts = int(time.time() * 1000)
+                    saved = []
+                    key_map = {'cam_1': 'left', 'cam_2': 'right', 'cam_3': 'top'}
+                    for k, lab in key_map.items():
+                        img = obs.get(k)
+                        if img is None:
+                            continue
+                        p = out_dir / f"{k}_{lab}_step{step}_{ts}.png"
+                        try:
+                            cv2.imwrite(str(p), img)
+                            saved.append(str(p))
+                        except Exception as e:
+                            print(f"[dump-frames] failed to write {p}: {e}")
+                    if saved:
+                        print(f"[dump-frames] saved {len(saved)} image(s): {saved}")
+                        saved_iters += 1
+                step += 1
+                time.sleep(0.05)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            try:
+                for cap in caps.values():
+                    cap.release()
+            except Exception:
+                pass
+            robot.disconnect()
+            return
+
+    # loop counters for optional batch image dumping
+    step = 0
+    _batch_saved_iters = 0
     try:
         while True:
             obs = robot.get_observation()
+            # 从各个 cap 读取最新帧并 resize（如果配置中声明了 process size）
+            for k in ('cam_1', 'cam_2', 'cam_3'):
+                cap = caps.get(k)
+                cfg_name = 'left_camera' if k == 'cam_1' else ('right_camera' if k == 'cam_2' else 'topview_camera')
+                if cap:
+                    obs[k] = _read_and_maybe_resize_from_cap(cap, cfg_name)
+                else:
+                    obs[k] = None
+
+            # 如果请求保存首帧，保存后安全退出（只保存一次）
+            if args.save_frame:
+                out_dir = _Path.cwd() / "outputs" / "captured_images"
+                out_dir.mkdir(parents=True, exist_ok=True)
+                saved = []
+                try:
+                    import time as _t
+                    ts = int(_t.time())
+                    if 'cam_1' in obs and obs['cam_1'] is not None:
+                        p = out_dir / f"smolvla_cam1_left_{ts}.png"
+                        cv2.imwrite(str(p), obs['cam_1'])
+                        saved.append(str(p))
+                    if 'cam_2' in obs and obs['cam_2'] is not None:
+                        p = out_dir / f"smolvla_cam2_right_{ts}.png"
+                        cv2.imwrite(str(p), obs['cam_2'])
+                        saved.append(str(p))
+                    if 'cam_3' in obs and obs['cam_3'] is not None:
+                        p = out_dir / f"smolvla_cam3_top_{ts}.png"
+                        cv2.imwrite(str(p), obs['cam_3'])
+                        saved.append(str(p))
+                except Exception as e:
+                    print(f"[save-frame] failed to save images: {e}")
+                if saved:
+                    print("[save-frame] saved:")
+                    for s in saved:
+                        print(s)
+                else:
+                    print("[save-frame] no frames available to save")
+                break
 
             # 5) 构造 batch：视觉与状态
             batch = {"task": "Place the cylinder into the circle hole in the first row."}
@@ -178,10 +361,40 @@ def main():
             if "observation.images.camera3" in vis_specs and "cam_3" in obs:
                 key_to_frame["observation.images.camera3"] = obs["cam_3"]
             # 其他视觉键（如 empty_camera_*）或缺失用 None 占位
+            # 收集用于保存的图像（如果启用 --dump-batch-images）
+            imgs_for_save = {}
             for k, (C, H, W) in vis_specs.items():
                 img_bgr = key_to_frame.get(k)
                 img_chw = _bgr_to_model_chw(img_bgr, (C, H, W))
+                imgs_for_save[k] = (img_bgr, img_chw)
                 batch[k] = torch.from_numpy(img_chw).unsqueeze(0).to(device)
+
+            # 可选：把 batch 中的图像保存为两种形式，便于比对数采时的处理结果
+            if getattr(args, 'dump_batch_images', False) and (_batch_saved_iters < int(getattr(args, 'batch_dump_count', 2))) and (step % max(1, int(getattr(args, 'batch_dump_every', 1)))) == 0:
+                out_dir = _Path.cwd() / "outputs" / "captured_images" / "batch_images"
+                out_dir.mkdir(parents=True, exist_ok=True)
+                ts = int(time.time() * 1000)
+                saved = []
+                for k, (img_bgr, img_chw) in imgs_for_save.items():
+                    name_safe = k.replace('.', '_')
+                    if img_bgr is not None:
+                        p_raw = out_dir / f"step{step}_{ts}_{name_safe}_raw.png"
+                        try:
+                            cv2.imwrite(str(p_raw), img_bgr)
+                            saved.append(str(p_raw))
+                        except Exception:
+                            pass
+                    try:
+                        # img_chw 是 RGB CHW 浮点 [0,1]，转回 HWC uint8 并保存（使用 BGR 写入）
+                        img_vis = (np.clip(np.transpose(img_chw, (1, 2, 0)), 0.0, 1.0) * 255.0).astype(np.uint8)
+                        p_model = out_dir / f"step{step}_{ts}_{name_safe}_model.png"
+                        cv2.imwrite(str(p_model), cv2.cvtColor(img_vis, cv2.COLOR_RGB2BGR))
+                        saved.append(str(p_model))
+                    except Exception:
+                        pass
+                if saved:
+                    print(f"[dump-batch-images] saved {len(saved)} image(s): {saved}")
+                    _batch_saved_iters += 1
 
             state_np = _build_state_axis_angle(robot, args.arm, obs, state_dim=8)
             batch["observation.state"] = torch.from_numpy(state_np).unsqueeze(0).to(device)
@@ -205,9 +418,19 @@ def main():
 
             robot.send_action(act_dict)
             time.sleep(0.05)
+            step += 1
     except KeyboardInterrupt:
         pass
     finally:
+        try:
+            if 'caps' in locals():
+                for cap in caps.values():
+                    try:
+                        cap.release()
+                    except Exception:
+                        pass
+        except Exception:
+            pass
         robot.disconnect()
 
 
