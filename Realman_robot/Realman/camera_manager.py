@@ -60,7 +60,9 @@ class CameraInterface(ABC):
         # 🔥 添加：帧引用计数和清理，防止内存占用过多
         self.frame_update_counter = 0
         self.gc_interval = 100  # 每100帧强制清理一次
-        
+        self.camera_frame_counts = {}  # 用于存储每个相机的帧计数器  
+        for camera_name in self.camera_configs:  
+            self.camera_frame_counts[camera_name] = 0  # 初始化为 0  
         # Tkinter related
         self.image_show = config.get('image_show', False)
         if self.image_show:
@@ -160,29 +162,16 @@ class CameraInterface(ABC):
     def get_latest_frames(self) -> Optional[Dict]:
         """Get the latest captured frames"""
         with self.frame_lock:
-            # Check if at least one requested stream has data
-            has_data = False
-            if self.rgb_stream and self.latest_frames['color'] is not None:
-                has_data = True
-            if self.depth_stream and self.latest_frames['depth'] is not None:
-                has_data = True
+            
+            result = {'timestamp': self.latest_frames['timestamp']}
                 
-            if has_data:
-                result = {'timestamp': self.latest_frames['timestamp']}
-                
-                # Only include streams that are enabled
-                if self.rgb_stream:
-                    result['color'] = self.latest_frames['color'].copy() if self.latest_frames['color'] is not None else None
-                else:
-                    result['color'] = None
-                    
-                if self.depth_stream:
-                    result['depth'] = self.latest_frames['depth'].copy() if self.latest_frames['depth'] is not None else None
-                else:
-                    result['depth'] = None
-                    
-                return result
-            return None
+            result['color'] = self.latest_frames['color'].copy() 
+            
+            if self.config.get('depth_stream',True):
+               result['depth'] = self.latest_frames['depth'].copy()
+
+            return result
+
 
     def _update_latest_frames(self, color_image, depth_image):
         """统一的帧更新方法，带内存管理"""
@@ -255,6 +244,7 @@ class RealSenseCamera(CameraInterface):
     """RealSense camera implementation"""
     
     def __init__(self, name: str, config: dict):
+        self.camera_configs = config
         super().__init__(name, config)
         
         # Check if pyrealsense2 is available
@@ -433,6 +423,7 @@ class VideoCamera(CameraInterface):
     """Video camera implementation for /dev/video* devices"""
     
     def __init__(self, name: str, config: dict):
+        self.camera_configs = config
         super().__init__(name, config)
         self.device_path = config.get('device_path', '/dev/video0')
         self.cap = None
@@ -603,7 +594,29 @@ class CameraManager:
     def __init__(self, camera_configs: dict):
         self.camera_configs = camera_configs
         self.cameras = {}
+        self.camera_frame_counts = {name: 0 for name in camera_configs}
         self.logger = logging.getLogger("CameraManager")
+        
+        for camera_name, config in camera_configs.items():  
+            try:  
+                camera_type = config.get('type')  
+                if camera_type == 'RealSenseCamera':  
+                    camera = RealSenseCamera(camera_name, config)  
+                elif camera_type == 'VideoCamera':  
+                    camera = VideoCamera(camera_name, config)  
+                else:  
+                    self.logger.warning(f"Unknown camera type {camera_type} for {camera_name}")  
+                    continue  
+
+                self.cameras[camera_name] = camera  
+                
+                # 为每个相机初始化帧计数  
+                self.camera_frame_counts[camera_name] = 0
+                
+                self.logger.info(f"✅ Initialized camera: {camera_name}")  
+
+            except Exception as e:  
+                self.logger.error(f"❌ Failed to initialize camera {camera_name}: {e}")  
         
         # Tkinter相关
         self.tk_root = None
@@ -918,6 +931,9 @@ class CameraManager:
             except Exception as e:
                 self.logger.error(f"Failed to stop camera {name}: {e}")
 
+        for name, count in self.camera_frame_counts.items():  
+            self.logger.info(f"Camera {name}: Total frames acquired = {count}")  # 记录总帧数  
+
         # Destroy the main Tkinter root after all cameras are stopped
         if self.tk_root:
             if self.tk_root.winfo_exists(): # Check if the root window still exists
@@ -934,12 +950,28 @@ class CameraManager:
     def get_latest_frames(self) -> Dict[str, Dict]:
         """Get latest frames from all cameras"""
         frames = {}
+        
+        if not hasattr(self, 'camera_frame_counts'):
+            self.camera_frame_counts = {}
+        
         for name, camera in self.cameras.items():
+            if name not in self.camera_frame_counts:
+                self.camera_frame_counts[name] = 0  # 初始化计数器
+
             frame_data = camera.get_latest_frames()
             if frame_data:
-                frames[name] = frame_data
+                self.camera_frame_counts[name] += 1  # 增加计数  
+                self.logger.debug(f"Camera {name}: Frame count = {self.camera_frame_counts[name]}")  # 记录日志  
+                frames[name] = frame_data  
         return frames
-    
+    def get_and_reset_frame_counts(self) -> Dict[str, int]:  
+        """Get and reset frame counts for all cameras"""  
+        frame_counts = self.camera_frame_counts.copy()  # 获取当前帧数的副本  
+         # 重置帧计数器  
+        for name in self.camera_frame_counts:  
+            self.camera_frame_counts[name] = 0  
+        return frame_counts  
+
     def get_camera_info(self) -> Dict[str, Dict]:
         """Get information about all cameras"""
         info = {}
@@ -1119,6 +1151,11 @@ def main():
         manager = CameraManager(config['cameras'])
         while True:
             time.sleep(0.5)
+
+        frame_counts = manager.get_and_reset_frame_counts()  
+        print("Episode finished!")  
+        for name, count in frame_counts.items():  
+            print(f"Camera {name}: Frames in episode = {count}")  
 
     except KeyboardInterrupt:
         print("\n⚠️  Interrupted by user")

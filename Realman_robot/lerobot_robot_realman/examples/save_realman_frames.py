@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 import cv2
 import numpy as np
-# 仅使用本机 V4L / OpenCV 捕获；不再依赖 Realman_video.camera_manager
+# 仅使用本机 V4L / OpenCV 捕获；没有依赖 Realman_video.camera_manager
 
 
 def save_frame_bgr(out_dir: Path, name: str, img_bgr: np.ndarray):

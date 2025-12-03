@@ -22,6 +22,12 @@ import numpy as np
 import torch
 import cv2
 from scipy.spatial.transform import Rotation as R
+import yaml
+from pathlib import Path as _Path
+try:
+    import Realman_video.camera_manager as rv_cam_manager
+except Exception:
+    rv_cam_manager = None
 
 from lerobot.policies.factory import get_policy_class, make_pre_post_processors
 from lerobot.robots import make_robot_from_config
@@ -64,11 +70,19 @@ def _extract_state_dim_from_input_features(input_features: dict, default_dim: in
 
 
 def _bgr_to_model_chw(img_bgr: np.ndarray | None, target_chw: tuple[int, int, int]) -> np.ndarray:
+    """
+    将 BGR uint8 图像转换为模型期望的 CHW float32 ([0,1])。
+    - 保证使用对训练一致的缩放策略：向下采样使用 INTER_AREA，向上采样使用 INTER_LINEAR。
+    - 若输入为 None，返回零张量。
+    """
     C, H, W = target_chw
     if img_bgr is None:
         return np.zeros((C, H, W), dtype=np.float32)
-    if (img_bgr.shape[0], img_bgr.shape[1]) != (H, W):
-        img_bgr = cv2.resize(img_bgr, (W, H), interpolation=cv2.INTER_LINEAR)
+    in_h, in_w = int(img_bgr.shape[0]), int(img_bgr.shape[1])
+        if (in_h, in_w) != (H, W):
+            # 使用 CameraManager / data-collection 相同的缩放策略
+            interp = cv2.INTER_AREA if (in_h >= H and in_w >= W) else cv2.INTER_LINEAR
+            img_bgr = cv2.resize(img_bgr, (W, H), interpolation=interp)
     img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
     img_chw = np.transpose(img_rgb, (2, 0, 1)).astype(np.float32) / 255.0
     return img_chw
@@ -122,6 +136,7 @@ def main():
     ap.add_argument("--init", dest="do_init", action="store_true")
     ap.add_argument("--no-init", dest="do_init", action="store_false")
     ap.set_defaults(do_init=True)
+    ap.add_argument("--use-data-cam", action="store_true", help="Use Realman_video/recording_config.yaml CameraManager to read frames (match data collection)")
     args = ap.parse_args()
 
     print(f"[cfg] cams: cam1={args.cam1}, cam2={args.cam2}, cam3={args.cam3}")
@@ -174,15 +189,8 @@ def main():
             pass
     print(f"[cfg] inference steps: {args.num_inference_steps}")
 
-    # 实例化机器人与相机
+    # 实例化机器人（不在此处打开本地摄像头，图像将由数据采集 CameraManager 提供）
     cam_cfgs = {}
-    if args.cam1:
-        cam_cfgs["cam_1"] = SimpleCameraConfig(index_or_path=args.cam1, width=640, height=480, fps=30)
-    if args.cam2:
-        cam_cfgs["cam_2"] = SimpleCameraConfig(index_or_path=args.cam2, width=640, height=480, fps=30)
-    if args.cam3:
-        cam_cfgs["cam_3"] = SimpleCameraConfig(index_or_path=args.cam3, width=640, height=480, fps=30)
-
     robot_cfg = RealmanRobotConfig(
         arm=args.arm,
         cameras=cam_cfgs,
@@ -234,6 +242,21 @@ def main():
         except Exception as e:
             print(f"[init] 初始化失败(跳过): {e}")
 
+    # 必须使用 Realman_video 的 CameraManager（与数据采集一致）
+    data_cam_manager = None
+    if rv_cam_manager is None:
+        raise RuntimeError("Realman_video.camera_manager not importable: inference requires data-camera manager to match training frames")
+    cfg_path = _Path.cwd() / "Realman_video" / "recording_config.yaml"
+    if not cfg_path.exists():
+        raise RuntimeError(f"recording_config.yaml not found at {cfg_path}: inference requires data-camera configuration to match training frames")
+    try:
+        rcfg = yaml.safe_load(cfg_path.read_text()) or {}
+        cams = rcfg.get('cameras', {})
+        data_cam_manager = rv_cam_manager.CameraManager(cams)
+        print("[cfg] data CameraManager started from Realman_video/recording_config.yaml")
+    except Exception as e:
+        raise RuntimeError(f"failed to start data CameraManager: {e}")
+
     try:
         if args.dry_preproc:
             # 构造一次假观测用于验证预处理与采样（不依赖相机/硬件）
@@ -277,6 +300,16 @@ def main():
                         obs.setdefault(f"joint_{i+1}.pos", 0.0)
                 else:
                     obs = robot.get_observation()
+            # If we have a data_cam_manager prefer frames from it (ensures same pipeline/sizes as data collection)
+            # 必然使用 data_cam_manager 提供的帧（与数据采集 pipeline 保持一致）
+            latest = data_cam_manager.get_latest_frames()
+            # map recording camera names to local cam_1/2/3
+            if 'left_camera' in latest:
+                obs['cam_1'] = latest['left_camera'].get('color')
+            if 'right_camera' in latest:
+                obs['cam_2'] = latest['right_camera'].get('color')
+            if 'topview_camera' in latest:
+                obs['cam_3'] = latest['topview_camera'].get('color')
             batch = {"task": ""}
 
             # 映射本地 cam_1/2/3 到策略视觉键
@@ -413,6 +446,11 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        try:
+            if 'data_cam_manager' in locals() and data_cam_manager is not None:
+                data_cam_manager.stop_streaming()
+        except Exception:
+            pass
         robot.disconnect()
 
 

@@ -60,6 +60,7 @@ def parse_args() -> argparse.Namespace:
         default=[],
         help="camera_spec in form /dev/videoX:name or index:name",
     )
+    p.add_argument("--use-realsense", dest="use_realsense", action="store_true", help="Use realsense pipelines (from run_realman_realsense) to provide frames")
 
     # scales
     p.add_argument("--scale-trans", type=float, default=1.0)
@@ -171,6 +172,109 @@ def main():
             if args.debug_queue:
                 visualize_action_queue_size(client.action_queue_size)
 
+        # Optionally use the realsense helper functions from examples/run_realman_realsense.py
+        if args.use_realsense:
+            try:
+                from lerobot_robot_realman.examples.run_realman_realsense import (
+                    open_realsense_for_serial,
+                    read_aligned_frames,
+                )
+            except Exception as e:
+                print(f"[warn] Cannot import realsense helpers: {e}")
+                open_realsense_for_serial = None
+                read_aligned_frames = None
+
+            if open_realsense_for_serial is not None and read_aligned_frames is not None:
+                # read recording_config to map serials -> names and proc sizes
+                try:
+                    import yaml
+                    from pathlib import Path
+
+                    cfg_path = Path.cwd() / "Realman_video" / "recording_config.yaml"
+                    serial_to_name = {}
+                    cam_cfgs = {}
+                    if cfg_path.exists():
+                        rcfg = yaml.safe_load(cfg_path.read_text()) or {}
+                        for name, c in (rcfg.get('cameras', {}) or {}).items():
+                            t = str(c.get('type', '')).lower()
+                            if 'realsense' in t:
+                                cap_h = int(c.get('height', 480))
+                                cap_w = int(c.get('width', 640))
+                                proc_h = int(c.get('process_height', cap_h))
+                                proc_w = int(c.get('process_width', cap_w))
+                                depth_scale = float(c.get('depth_scale', 0.001))
+                                cam_cfgs[name] = {'capture_size': (cap_h, cap_w), 'proc_size': (proc_h, proc_w), 'depth_scale': depth_scale}
+                                serial = str(c.get('serial', '')).strip()
+                                if serial:
+                                    serial_to_name[serial] = name
+                    # choose serials: prefer --cam args (cam_cfgs keys from client creation), else use YAML serials
+                    # Extract serials from robot config cameras if available
+                    provided_serials = []
+                    # if user passed cam_specs via --cam, cam_cfgs variable earlier contains SimpleCameraConfig names, but not serials.
+                    # For async client, prefer YAML serials
+                    serials = list(serial_to_name.keys())
+                    if not serials:
+                        print('[warn] No realsense serials found in recording_config.yaml')
+                    else:
+                        # open pipelines for first up to 3 serials and assign to runtime cam keys
+                        pipes = {}
+                        aligns = {}
+                        cam_targets = {}
+                        for s in serials[:3]:
+                            cfg_name = serial_to_name.get(s)
+                            if cfg_name and cfg_name in cam_cfgs:
+                                cap_h, cap_w = cam_cfgs[cfg_name]['capture_size']
+                                proc_h, proc_w = cam_cfgs[cfg_name]['proc_size']
+                                scale = cam_cfgs[cfg_name]['depth_scale']
+                            else:
+                                cap_h, cap_w = (480, 640)
+                                proc_h, proc_w = (480, 640)
+                                scale = 0.001
+                            pipe, align = open_realsense_for_serial(s, cap_width=cap_w, cap_height=cap_h, fps=30)
+                            pipes[s] = pipe
+                            aligns[s] = align
+                            cam_targets[s] = {'capture_size': (cap_h, cap_w), 'proc_size': (proc_h, proc_w), 'depth_scale': scale}
+
+                        # wrapper exposing read/connect/disconnect/is_connected
+                        class _RSWrapper:
+                            def __init__(self, pipe, align, proc_size, depth_scale):
+                                self.pipe = pipe
+                                self.align = align
+                                self.proc_size = proc_size
+                                self.depth_scale = depth_scale
+
+                            @property
+                            def is_connected(self):
+                                return self.pipe is not None
+
+                            def connect(self):
+                                return
+
+                            def disconnect(self):
+                                try:
+                                    if self.pipe is not None:
+                                        self.pipe.stop()
+                                except Exception:
+                                    pass
+
+                            def read(self):
+                                try:
+                                    color_orig, color_proc, depth = read_aligned_frames(self.pipe, self.align, self.proc_size, self.depth_scale)
+                                    # return processed color (BGR uint8) to match robot expectations
+                                    return color_proc
+                                except Exception:
+                                    return None
+
+                        # assign wrappers to robot._cams keys cam_1..cam_3
+                        runtime_keys = ['cam_1', 'cam_2', 'cam_3']
+                        for i, s in enumerate(list(pipes.keys())[:3]):
+                            runtime_key = runtime_keys[i]
+                            info = cam_targets[s]
+                            wrapper = _RSWrapper(pipes[s], aligns[s], info['proc_size'], info['depth_scale'])
+                            client.robot._cams[runtime_key] = wrapper
+                        print(f"[info] Realsense pipelines assigned to robot._cams: {list(pipes.keys())}")
+                except Exception as e:
+                    print(f"[warn] Failed to start realsense integration: {e}")
 
 if __name__ == "__main__":
     main()
