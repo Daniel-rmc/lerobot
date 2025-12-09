@@ -13,7 +13,12 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # 可调参数
 ########################################
 # 修改为你要恢复的 train_config.json 路径（注意是 train_config.json 不是 config.json）
-RESUME_CONFIG_PATH="/workspace/lerobot/outputs/smolvla_resume_20251207_232834_resume/checkpoints/067360/pretrained_model/train_config.json"
+RESUME_CONFIG_PATH="/workspace/lerobot/outputs/smolvla_resume_20251208_113955_resume/checkpoints/096830/pretrained_model/train_config.json"
+export NCCL_DEBUG=INFO
+
+# 【核心修复】禁用 IB 和 P2P，解决死锁问题；当出现多卡间通信，堵塞，某个cuda核心主进程堵塞导致死锁时使用
+export NCCL_P2P_DISABLE=1
+export NCCL_IB_DISABLE=1
 
 GPU_REQUESTED=1
 VALID_ARG=false

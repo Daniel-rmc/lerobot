@@ -137,11 +137,10 @@ CHUNK_SIZE=20           # 每次预测的动作序列长度（环境步）
 N_ACTION_STEPS=20       # 每次环境执行的步数（<= CHUNK_SIZE）
 DIM_MODEL=512           # Transformer 维度
 
-# 训练过程
-STEPS=10000
-BATCH_SIZE=32
-LOG_FREQ=200
-SAVE_FREQ=2000
+# 训练过程（改为按 epoch 计算，与 smolvla 保持一致）
+EPOCHS_REQUESTED=${EPOCHS_REQUESTED:-400}
+BATCH_SIZE=${BATCH_SIZE:-32}
+LOG_FREQ=${LOG_FREQ:-200}
 PORT=29501
 # 自动推断/覆盖 num_workers
 if [ -n "$USER_NUM_WORKERS" ]; then
@@ -163,6 +162,7 @@ echo "🧵 DataLoader num_workers=$NUM_WORKERS (CPU cores=${CPU_CORES:-?})"
 ########################################
 DS_DIR="${DATASET_ROOT%/}"
 STATS_JSON="${DS_DIR}/meta/stats.json"
+INFO_JSON="${DS_DIR}/meta/info.json"
 
 echo "🔎 数据集目录: ${DS_DIR}"
 if [ -f "${STATS_JSON}" ]; then
@@ -201,6 +201,14 @@ else
   echo "   建议：确认录制/转换阶段已写入 meta/stats.json，或离线计算后写回。"
 fi
 
+# 依据数据集帧数与批大小计算 steps_per_epoch/steps/save_freq/eval_freq
+TOTAL_FRAMES=$(jq '.total_frames' "${INFO_JSON}" 2>/dev/null || echo 53820)
+GLOBAL_BATCH_SIZE=$(( BATCH_SIZE * NUM_PROCESSES ))
+STEPS_PER_EPOCH=$(( (TOTAL_FRAMES + GLOBAL_BATCH_SIZE - 1) / GLOBAL_BATCH_SIZE ))
+STEPS=$(( EPOCHS_REQUESTED * STEPS_PER_EPOCH ))
+SAVE_FREQ=$(( 10 * STEPS_PER_EPOCH ))
+EVAL_FREQ=$(( 1 * STEPS_PER_EPOCH ))
+
 echo
 echo "=============================================="
 echo "🚀 启动训练任务: $RUN_NAME"
@@ -209,6 +217,10 @@ echo "📁 输出目录: $OUTPUT_DIR"
 echo "🧠 GPU 数: $NUM_PROCESSES"
 echo "🎯 设备: $DEVICE"
 echo "🎛️ ACT: chunk_size=$CHUNK_SIZE, n_action_steps=$N_ACTION_STEPS, dim_model=$DIM_MODEL"
+echo "📊 Epochs: ${EPOCHS_REQUESTED}, Total Frames: ${TOTAL_FRAMES}"
+echo "📦 Per-device Batch: ${BATCH_SIZE}, Global Batch: ${GLOBAL_BATCH_SIZE}"
+echo "🧮 Steps per Epoch: ${STEPS_PER_EPOCH}, Total Steps: ${STEPS}"
+echo "💾 Save freq: every ${SAVE_FREQ} steps, 🔍 Eval freq: every ${EVAL_FREQ} steps"
 echo "=============================================="
 echo
 
@@ -238,7 +250,7 @@ accelerate launch \
   --wandb.enable=true \
   --wandb.notes="run_${RUN_NAME}_${TIMESTAMP}" \
   --steps="$STEPS" \
-  --eval_freq=1000 \
+  --eval_freq="$EVAL_FREQ" \
   --log_freq="$LOG_FREQ" \
   --num_workers="$NUM_WORKERS" \
   --save_checkpoint=true \

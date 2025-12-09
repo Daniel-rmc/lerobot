@@ -144,7 +144,7 @@ OUTPUT_DIR="$REPO_ROOT/outputs/${RUN_NAME}_${TIMESTAMP}"
 # 数据集与模型路径（集中定义，避免重复写串）
 DATASET_REPO_ID="local/robot_manipulation_v3_xense_topview"
 # 三相机数据集根目录（与 train_smolvla.sh 保持一致）
-DATASET_ROOT="/workspace/lerobot/datasets/transform_topview"
+DATASET_ROOT="/workspace/datasets/transform_topview11251700"
 # 预训练模型目录（含 processor 与权重）
 PRETRAINED_MODEL_PATH="lerobot/pi05_base"
 
@@ -218,11 +218,11 @@ fi
 ACCELERATE_PRECISION="bf16"  # accelerate 支持的 bf16
 POLICY_DTYPE="bfloat16"      # lerobot 需要的 bfloat16
 PORT=29500
-STEPS=50000
-BATCH_SIZE=64
-SCHEDULER_DECAY=2000
-# 每 2000 步保存一次 checkpoint
-SAVE_FREQ=2000
+STEPS=60000
+BATCH_SIZE=32
+SCHEDULER_DECAY=20000
+# 每 3000 步保存一次 checkpoint
+SAVE_FREQ=3000
 # 日志与数据加载（可按需调整）
 LOG_FREQ=200
 NUM_WORKERS=32

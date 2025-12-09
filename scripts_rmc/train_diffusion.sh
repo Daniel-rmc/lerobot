@@ -56,13 +56,14 @@ RUN_NAME="diffusion_training"
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 OUTPUT_DIR="$REPO_ROOT/outputs/${RUN_NAME}_${TIMESTAMP}"
 
-STEPS=${STEPS:-20000}            # 总迭代步数（可用 env 覆盖）
-BATCH_SIZE=${BATCH_SIZE:-32}     # 批大小（可用 env 覆盖）
+# 更保守的默认：降低显存与 IO 压力（可由环境变量覆盖）
+BATCH_SIZE=${BATCH_SIZE:-32}     # 每设备批大小
 LOG_FREQ=${LOG_FREQ:-200}        # 日志频率（可用 env 覆盖）
-SAVE_FREQ=${SAVE_FREQ:-2000}     # 保存频率
-EVAL_FREQ=${EVAL_FREQ:-0}        # 不做 eval（可用 env 覆盖）
-# 允许外部通过环境变量覆盖，便于 A/B 测
-NUM_WORKERS=${NUM_WORKERS:-64}
+# 降低 workers，避免 /dev/shm / DataLoader worker 导致的 Bus error（可由环境变量覆盖）
+NUM_WORKERS=${NUM_WORKERS:-32}
+
+# 与 smolvla 对齐：按 epoch 计算 steps/save_freq/eval_freq
+EPOCHS_REQUESTED=${EPOCHS_REQUESTED:-200}
 
 # Diffusion 专用
 NUM_TRAIN_TIMESTEPS=1000      # 训练噪声步数
@@ -74,14 +75,30 @@ PARAMETERIZATION="epsilon"    # 预测噪声，对应 config 中的 prediction_t
 # 数据集配置
 ###############################################
 DATASET_REPO_ID="local/robot_manipulation_v3_xense_topview"
-DATASET_ROOT="/workspace/lerobot/datasets/transform_topview"
+DATASET_ROOT="/workspace/datasets/transform_topview11251700"
 STATS_JSON="${DATASET_ROOT%/}/meta/stats.json"
+INFO_JSON="${DATASET_ROOT%/}/meta/info.json"
 echo "🔎 数据集根: $DATASET_ROOT"
 if [ -f "$STATS_JSON" ]; then
   echo "✅ 检测到 stats.json: $STATS_JSON"
 else
   echo "⚠️ 未找到 stats.json，MEAN_STD 归一化可能失败，请先生成统计。"
 fi
+
+# 推断 world size（不使用 accelerate）。按可见 GPU 数估算。
+if [ -n "${CUDA_VISIBLE_DEVICES:-}" ]; then
+  NUM_PROCESSES=$(echo "$CUDA_VISIBLE_DEVICES" | awk -F',' '{print NF}')
+else
+  NUM_PROCESSES=1
+fi
+
+# 依据数据集帧数与批大小计算 steps_per_epoch/steps/save_freq/eval_freq
+TOTAL_FRAMES=$(jq '.total_frames' "$INFO_JSON" 2>/dev/null || echo 53820)
+GLOBAL_BATCH_SIZE=$(( BATCH_SIZE * NUM_PROCESSES ))
+STEPS_PER_EPOCH=$(( (TOTAL_FRAMES + GLOBAL_BATCH_SIZE - 1) / GLOBAL_BATCH_SIZE ))
+STEPS=$(( EPOCHS_REQUESTED * STEPS_PER_EPOCH ))
+SAVE_FREQ=$(( 10 * STEPS_PER_EPOCH ))
+EVAL_FREQ=$(( 1 * STEPS_PER_EPOCH ))
 
 ###############################################
 # 打印关键信息
@@ -90,7 +107,10 @@ echo "=============================================="
 echo "🚀 开始 Diffusion Policy 训练 (lerobot-train)"
 echo "📁 输出目录: $OUTPUT_DIR"
 echo "🧠 GPU_VISIBLE: ${CUDA_VISIBLE_DEVICES:-CPU}"
-echo "🔧 steps=$STEPS batch_size=$BATCH_SIZE num_train_timesteps=$NUM_TRAIN_TIMESTEPS"
+echo "🔧 epochs=$EPOCHS_REQUESTED steps_per_epoch=$STEPS_PER_EPOCH total_steps=$STEPS"
+echo "📦 per_device_batch=$BATCH_SIZE global_batch=$GLOBAL_BATCH_SIZE world_size=$NUM_PROCESSES"
+echo "💾 save_freq=$SAVE_FREQ 🔍 eval_freq=$EVAL_FREQ"
+echo "🧪 num_train_timesteps=$NUM_TRAIN_TIMESTEPS"
 echo "=============================================="
 
 # 影响 DataLoader 预取与 CPU 线程，支持环境变量覆盖
@@ -102,6 +122,7 @@ export OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-1}
 export TORCH_NUM_INTEROP_THREADS=${TORCH_NUM_INTEROP_THREADS:-1}
 
 # 可选：切换视频解码后端（支持：torchcodec, pyav, video_reader）
+#检查数据集 里的视频参数image name，和policy input_features 里的，请保持一致。
 DATASET_VIDEO_BACKEND=${DATASET_VIDEO_BACKEND:-}
 
 CMD=(
@@ -109,9 +130,9 @@ CMD=(
   --policy.type=diffusion
   --policy.repo_id="local/diffusion_training"
   --policy.push_to_hub=false
-  --policy.input_features='{"observation.state":{"type":"STATE","shape":[8]},"observation.images.left_camera":{"type":"VISUAL","shape":[3,256,256]},"observation.images.right_camera":{"type":"VISUAL","shape":[3,256,256]},"observation.images.topview_camera":{"type":"VISUAL","shape":[3,256,256]}}'
+  --policy.input_features='{"observation.state":{"type":"STATE","shape":[8]},"observation.images.left_camera":{"type":"VISUAL","shape":[3,480,640]},"observation.images.right_camera":{"type":"VISUAL","shape":[3,480,640]},"observation.images.topview_camera":{"type":"VISUAL","shape":[3,480,640]}}'
   --policy.output_features='{"action":{"type":"ACTION","shape":[7]}}'
-  --policy.normalization_mapping='{"ACTION":"MEAN_STD","STATE":"MEAN_STD","VISUAL":"IDENTITY"}'
+  --policy.normalization_mapping='{"ACTION":"MIN_MAX","STATE":"MIN_MAX","VISUAL":"MEAN_STD"}'
   --policy.num_train_timesteps="$NUM_TRAIN_TIMESTEPS"
   --policy.num_inference_steps="$NUM_INFERENCE_STEPS"
   --policy.beta_schedule="$BETA_SCHEDULE"
@@ -119,7 +140,7 @@ CMD=(
   --dataset.repo_id="$DATASET_REPO_ID"
   --dataset.root="$DATASET_ROOT"
   --dataset.tolerance_s=0.00001
-  --rename_map='{"observation.images.left_camera":"observation.images.camera1","observation.images.right_camera":"observation.images.camera2","observation.images.topview_camera":"observation.images.camera3"}'
+  --rename_map='{}'
   --output_dir="$OUTPUT_DIR"
   --job_name="${RUN_NAME}_${TIMESTAMP}"
   --batch_size="$BATCH_SIZE"
