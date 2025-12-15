@@ -433,45 +433,11 @@ def train(cfg: TrainPipelineConfig, accelerator: Accelerator | None = None):
         is_saving_step = step % cfg.save_freq == 0 or step == cfg.steps
         is_eval_step = cfg.eval_freq > 0 and step % cfg.eval_freq == 0
 
-        # 每个 epoch 末进行验证集损失评估，并保存 best checkpoint
-        is_epoch_end = (step % steps_per_epoch == 0)
-        if is_epoch_end and val_dataloader is not None and is_main_process:
-            policy.eval()
-            val_loss_meter = AverageMeter("val_loss", ":.3f")
-            with torch.no_grad(), accelerator.autocast():
-                for i, vbatch in enumerate(val_dataloader):
-                    vbatch = preprocessor(vbatch)
-                    vloss, _ = policy.forward(vbatch)
-                    val_loss_meter.update(vloss.item(), n=1)
-                    # 限制验证批次，避免过长。可通过 cfg.eval.max_val_batches 控制。
-                    max_val_batches = int(getattr(cfg.eval, "max_val_batches", 50)) if hasattr(cfg, "eval") else 50
-                    if i + 1 >= max_val_batches:
-                        break
-            current_val = val_loss_meter.avg
-            logging.info(colored(f"Validation avg loss: {current_val:.4f}", "cyan"))
-            if wandb_logger:
-                wandb_logger.log_dict({"val_loss": current_val}, step)
-            if current_val < best_val_loss:
-                best_val_loss = current_val
-                logging.info(colored(f"New best val loss {best_val_loss:.4f}, saving best checkpoint", "green"))
-                # 固定路径：输出目录/checkpoints/best，持续覆盖
-                best_dir = cfg.output_dir / "checkpoints" / "best"
-                try:
-                    if best_dir.exists():
-                        shutil.rmtree(best_dir)
-                except Exception as e:
-                    logging.warning(f"Failed to cleanup existing best dir {best_dir}: {e}")
-                save_checkpoint(
-                    checkpoint_dir=best_dir,
-                    step=step,
-                    cfg=cfg,
-                    policy=accelerator.unwrap_model(policy),
-                    optimizer=optimizer,
-                    scheduler=lr_scheduler,
-                    preprocessor=preprocessor,
-                    postprocessor=postprocessor,
-                )
-            policy.train()
+        # NOTE: Offline validation is no longer run automatically at epoch end.
+        # Validation and best-checkpoint saving are performed only when `is_eval_step`
+        # is True (i.e. controlled by `cfg.eval_freq` / `--eval_freq`). This avoids
+        # duplicating validation runs and matches the user's request to have validation
+        # only at the configured evaluation frequency.
 
         if is_log_step:
             logging.info(train_tracker)
@@ -501,6 +467,45 @@ def train(cfg: TrainPipelineConfig, accelerator: Accelerator | None = None):
                     wandb_logger.log_policy(checkpoint_dir)
 
             accelerator.wait_for_everyone()
+
+        # If user requested periodic eval via cfg.eval_freq, run validation on the offline
+        # `val_dataloader` (if present) in addition to any env-based evaluation. This allows
+        # `--eval_freq` to control both simulation env evals and offline validation checks.
+        if is_eval_step and val_dataloader is not None and is_main_process:
+            policy.eval()
+            val_loss_meter = AverageMeter("val_loss", ":.3f")
+            with torch.no_grad(), accelerator.autocast():
+                for i, vbatch in enumerate(val_dataloader):
+                    vbatch = preprocessor(vbatch)
+                    vloss, _ = policy.forward(vbatch)
+                    val_loss_meter.update(vloss.item(), n=1)
+                    max_val_batches = int(getattr(cfg.eval, "max_val_batches", 50)) if hasattr(cfg, "eval") else 50
+                    if i + 1 >= max_val_batches:
+                        break
+            current_val = val_loss_meter.avg
+            logging.info(colored(f"Validation avg loss: {current_val:.4f}", "cyan"))
+            if wandb_logger:
+                wandb_logger.log_dict({"val_loss": current_val}, step)
+            if current_val < best_val_loss:
+                best_val_loss = current_val
+                logging.info(colored(f"New best val loss {best_val_loss:.4f}, saving best checkpoint", "green"))
+                best_dir = cfg.output_dir / "checkpoints" / "best"
+                try:
+                    if best_dir.exists():
+                        shutil.rmtree(best_dir)
+                except Exception as e:
+                    logging.warning(f"Failed to cleanup existing best dir {best_dir}: {e}")
+                save_checkpoint(
+                    checkpoint_dir=best_dir,
+                    step=step,
+                    cfg=cfg,
+                    policy=accelerator.unwrap_model(policy),
+                    optimizer=optimizer,
+                    scheduler=lr_scheduler,
+                    preprocessor=preprocessor,
+                    postprocessor=postprocessor,
+                )
+            policy.train()
 
         if cfg.env and is_eval_step:
             if is_main_process:

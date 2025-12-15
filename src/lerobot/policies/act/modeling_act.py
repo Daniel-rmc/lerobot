@@ -145,19 +145,21 @@ class ACTPolicy(PreTrainedPolicy):
         ).mean()
 
         loss_dict = {"l1_loss": l1_loss.item()}
-        if self.config.use_vae:
-            # Calculate Dₖₗ(latent_pdf || standard_normal). Note: After computing the KL-divergence for
-            # each dimension independently, we sum over the latent dimension to get the total
-            # KL-divergence per batch element, then take the mean over the batch.
-            # (See App. B of https://huggingface.co/papers/1312.6114 for more details).
+        # Compute VAE KLD only if the model returned latent distribution parameters. In some modes
+        # (e.g. evaluation or when VAE is disabled in the model forward) `mu_hat` and
+        # `log_sigma_x2_hat` may be None. Guard to avoid TypeError from operations with None.
+        if self.config.use_vae and (mu_hat is not None and log_sigma_x2_hat is not None):
+            # Calculate Dₖₗ(latent_pdf || standard_normal). After computing the KL-divergence for
+            # each latent dimension independently, sum over the latent dimension and take the mean
+            # across the batch.
             mean_kld = (
                 (-0.5 * (1 + log_sigma_x2_hat - mu_hat.pow(2) - (log_sigma_x2_hat).exp())).sum(-1).mean()
             )
             loss_dict["kld_loss"] = mean_kld.item()
             loss = l1_loss + mean_kld * self.config.kl_weight
         else:
+            # No VAE latent params returned: skip KLD term.
             loss = l1_loss
-
         return loss, loss_dict
 
 
@@ -393,7 +395,13 @@ class ACT(nn.Module):
             Tuple containing the latent PDF's parameters (mean, log(σ²)) both as (B, L) tensors where L is the
             latent dimension.
         """
-        if self.config.use_vae and self.training:
+        # Compute VAE encoder outputs whenever the VAE objective is enabled in the
+        # configuration. Previously this branch only ran when `self.training` was
+        # True which caused the model to return `(None, None)` during evaluation and
+        # led to downstream TypeError when the policy attempted to compute the
+        # KLD term. Computing the latent distribution in eval mode is safe and
+        # allows validation to report a consistent VAE loss.
+        if self.config.use_vae:
             assert ACTION in batch, (
                 "actions must be provided when using the variational objective in training mode."
             )
