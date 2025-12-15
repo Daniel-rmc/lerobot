@@ -14,6 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
+import shutil
 import time
 from contextlib import nullcontext
 from pprint import pformat
@@ -288,24 +289,86 @@ def train(cfg: TrainPipelineConfig, accelerator: Accelerator | None = None):
     except Exception:
         _prefetch = 4
 
+    # 基于 meta.episodes 的精确切分：优先按 episode 范围切分；否则回退随机切分
+    from torch.utils.data import Subset, random_split
+    train_ds, val_ds = dataset, None
+    try:
+        epi = dataset.meta.episodes
+        # 期望包含：dataset_from_index / dataset_to_index 两个并行数组（帧级区间）
+        from_idx = epi.get("dataset_from_index")
+        to_idx = epi.get("dataset_to_index")
+        if isinstance(from_idx, (list, tuple)) and isinstance(to_idx, (list, tuple)) and len(from_idx) == len(to_idx) and len(from_idx) > 0:
+            num_episodes = len(from_idx)
+            # 验证集占比，可配置；默认 5%
+            val_ratio = float(getattr(cfg.dataset, "val_ratio", 0.05))
+            n_val_episodes = max(1, int(num_episodes * val_ratio))
+            # 策略：使用末尾若干 episode 作为验证集，避免打乱录制顺序
+            val_episode_indices = list(range(num_episodes - n_val_episodes, num_episodes))
+            train_episode_indices = list(range(0, num_episodes - n_val_episodes))
+
+            def expand_frames(ep_indices):
+                frames = []
+                for e in ep_indices:
+                    start = int(from_idx[e])
+                    end = int(to_idx[e])
+                    # 区间为 [start, end]（假设包含端点）；如为半开区间，则改为 range(start, end)
+                    frames.extend(range(start, end + 1))
+                return frames
+
+            train_frame_indices = expand_frames(train_episode_indices)
+            val_frame_indices = expand_frames(val_episode_indices)
+
+            # 防御：去重并裁剪到数据集有效范围
+            n_total = len(dataset)
+            train_frame_indices = [i for i in dict.fromkeys(train_frame_indices) if 0 <= i < n_total]
+            val_frame_indices = [i for i in dict.fromkeys(val_frame_indices) if 0 <= i < n_total]
+
+            if len(val_frame_indices) > 0 and len(train_frame_indices) > 0:
+                train_ds = Subset(dataset, train_frame_indices)
+                val_ds = Subset(dataset, val_frame_indices)
+    except Exception:
+        # 回退随机切分
+        train_ratio = float(getattr(cfg.dataset, "train_ratio", 0.95))
+        n_total = len(dataset)
+        n_train = int(n_total * train_ratio)
+        n_val = n_total - n_train
+        train_ds, val_ds = random_split(dataset, [n_train, n_val]) if n_val > 0 else (dataset, None)
+
     dataloader = torch.utils.data.DataLoader(
-        dataset,
+        train_ds,
         num_workers=cfg.num_workers,
         batch_size=cfg.batch_size,
         shuffle=shuffle and not cfg.dataset.streaming,
-        sampler=sampler,
+        sampler=sampler if train_ds is dataset else None,
         pin_memory=device.type == "cuda",
         drop_last=False,
-        # 提升预取与持久 worker，显著降低 dataloading_s（可通过 LERO_PREFETCH_FACTOR 覆盖）
         prefetch_factor=_prefetch if cfg.num_workers > 0 else None,
         persistent_workers=cfg.num_workers > 0,
     )
 
+    val_dataloader = None
+    if val_ds is not None:
+        val_dataloader = torch.utils.data.DataLoader(
+            val_ds,
+            num_workers=min(4, cfg.num_workers),
+            batch_size=cfg.eval.batch_size if hasattr(cfg, "eval") and getattr(cfg.eval, "batch_size", None) else cfg.batch_size,
+            shuffle=False,
+            pin_memory=device.type == "cuda",
+            drop_last=False,
+            prefetch_factor=min(2, _prefetch) if cfg.num_workers > 0 else None,
+            persistent_workers=cfg.num_workers > 0,
+        )
+
     # Prepare everything with accelerator
     accelerator.wait_for_everyone()
-    policy, optimizer, dataloader, lr_scheduler = accelerator.prepare(
-        policy, optimizer, dataloader, lr_scheduler
-    )
+    if val_dataloader is not None:
+        policy, optimizer, dataloader, val_dataloader, lr_scheduler = accelerator.prepare(
+            policy, optimizer, dataloader, val_dataloader, lr_scheduler
+        )
+    else:
+        policy, optimizer, dataloader, lr_scheduler = accelerator.prepare(
+            policy, optimizer, dataloader, lr_scheduler
+        )
     dl_iter = cycle(dataloader)
 
     policy.train()
@@ -332,6 +395,20 @@ def train(cfg: TrainPipelineConfig, accelerator: Accelerator | None = None):
     if is_main_process:
         logging.info("Start offline training on a fixed dataset")
 
+    best_val_loss = float("inf")
+    # 使用训练集帧数估算每 epoch 步数（防止验证子集影响训练步数计算）
+    train_num_frames = getattr(dataset, "num_frames", None)
+    try:
+        # 如果 Subset，估算为索引长度
+        if isinstance(train_ds, torch.utils.data.Subset):
+            train_num_frames = len(train_ds.indices)
+        elif hasattr(train_ds, "num_frames"):
+            train_num_frames = train_ds.num_frames
+    except Exception:
+        pass
+    if not isinstance(train_num_frames, int) or train_num_frames <= 0:
+        train_num_frames = dataset.num_frames
+    steps_per_epoch = max(1, train_num_frames // (cfg.batch_size * accelerator.num_processes))
     for _ in range(step, cfg.steps):
         start_time = time.perf_counter()
         batch = next(dl_iter)
@@ -355,6 +432,46 @@ def train(cfg: TrainPipelineConfig, accelerator: Accelerator | None = None):
         is_log_step = cfg.log_freq > 0 and step % cfg.log_freq == 0 and is_main_process
         is_saving_step = step % cfg.save_freq == 0 or step == cfg.steps
         is_eval_step = cfg.eval_freq > 0 and step % cfg.eval_freq == 0
+
+        # 每个 epoch 末进行验证集损失评估，并保存 best checkpoint
+        is_epoch_end = (step % steps_per_epoch == 0)
+        if is_epoch_end and val_dataloader is not None and is_main_process:
+            policy.eval()
+            val_loss_meter = AverageMeter("val_loss", ":.3f")
+            with torch.no_grad(), accelerator.autocast():
+                for i, vbatch in enumerate(val_dataloader):
+                    vbatch = preprocessor(vbatch)
+                    vloss, _ = policy.forward(vbatch)
+                    val_loss_meter.update(vloss.item(), n=1)
+                    # 限制验证批次，避免过长。可通过 cfg.eval.max_val_batches 控制。
+                    max_val_batches = int(getattr(cfg.eval, "max_val_batches", 50)) if hasattr(cfg, "eval") else 50
+                    if i + 1 >= max_val_batches:
+                        break
+            current_val = val_loss_meter.avg
+            logging.info(colored(f"Validation avg loss: {current_val:.4f}", "cyan"))
+            if wandb_logger:
+                wandb_logger.log_dict({"val_loss": current_val}, step)
+            if current_val < best_val_loss:
+                best_val_loss = current_val
+                logging.info(colored(f"New best val loss {best_val_loss:.4f}, saving best checkpoint", "green"))
+                # 固定路径：输出目录/checkpoints/best，持续覆盖
+                best_dir = cfg.output_dir / "checkpoints" / "best"
+                try:
+                    if best_dir.exists():
+                        shutil.rmtree(best_dir)
+                except Exception as e:
+                    logging.warning(f"Failed to cleanup existing best dir {best_dir}: {e}")
+                save_checkpoint(
+                    checkpoint_dir=best_dir,
+                    step=step,
+                    cfg=cfg,
+                    policy=accelerator.unwrap_model(policy),
+                    optimizer=optimizer,
+                    scheduler=lr_scheduler,
+                    preprocessor=preprocessor,
+                    postprocessor=postprocessor,
+                )
+            policy.train()
 
         if is_log_step:
             logging.info(train_tracker)

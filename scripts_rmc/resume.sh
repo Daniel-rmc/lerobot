@@ -13,7 +13,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # 可调参数
 ########################################
 # 修改为你要恢复的 train_config.json 路径（注意是 train_config.json 不是 config.json）
-RESUME_CONFIG_PATH="/workspace/lerobot/outputs/smolvla_resume_20251208_113955_resume/checkpoints/096830/pretrained_model/train_config.json"
+RESUME_CONFIG_PATH="/workspace/lerobot/outputs/diffusion_training_20251209_231526/checkpoints/117000/pretrained_model/train_config.json"
 export NCCL_DEBUG=INFO
 
 # 【核心修复】禁用 IB 和 P2P，解决死锁问题；当出现多卡间通信，堵塞，某个cuda核心主进程堵塞导致死锁时使用
@@ -121,7 +121,7 @@ fi
 ########################################
 # 输出目录 & 日志
 ########################################
-RUN_NAME="smolvla_resume"
+RUN_NAME="diffusion_resume"
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 OUTPUT_DIR="$REPO_ROOT/outputs/${RUN_NAME}_${TIMESTAMP}_resume"
 LOG_DIR="$OUTPUT_DIR/logs"
