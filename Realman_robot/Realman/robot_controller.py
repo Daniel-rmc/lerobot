@@ -555,7 +555,7 @@ if __name__ == "__main__":
             'tool_frame_id': "gripper",
             'gripper_force': 350,
             'init_pose': {
-                'joint_positions': [165.0, -50.0, 150.0, 90.0, -20.0, 90.0, 90.0]
+                'joint_positions': [-12.079, -51.562, 143.600, 8.051, -22.66, 94.589, 87.145]
             },
             'movej_velocity': 15
         }
