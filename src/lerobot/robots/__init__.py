@@ -20,6 +20,6 @@ from .utils import make_robot_from_config
 
 # Export MyRobot if present (lazy import to avoid hard dependency if incomplete)
 try:  # pragma: no cover
-	from .realman import Realman, ConfigRealman  # noqa: F401
+	from .realman import RealmanRobot, RealmanRobotConfig  # noqa: F401
 except Exception:  # pragma: no cover
 	pass
