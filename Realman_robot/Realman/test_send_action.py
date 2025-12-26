@@ -51,7 +51,7 @@ DEFAULT_CONFIGS = {
         'udp': {'cycle_time': 2, 'port': 8009, 'target_ip': '192.168.0.10'},
         'tool_frame_id': 'gripper', 'gripper_force': 350,
         'movej_velocity': 15,
-        'init_pose': {'joint_positions': [165.0, -50.0, 150.0, 90.0, -20.0, 90.0, 90.0]},
+        'init_pose': {'joint_positions': [-12.079, -51.562, 143.600, 8.051, -22.66, 94.589, 87.145]},
     }
 }
 
@@ -178,7 +178,7 @@ def main():
     args = parse_args()
     controller = RobotController(DEFAULT_CONFIGS)
 
-    if not ensure_state_ready(controller, args.arm, timeout=5.0):
+    if not ensure_state_ready(controller, args.arm, timeout=2.0):
         logger.warning(f"{args.arm} 状态未在超时内就绪，仍继续尝试发送动作 (可能不起作用)。")
 
     # 初始化到预设位姿（默认启用，可 --no-init 关闭）
