@@ -26,7 +26,7 @@ class RealmanRobotConfig(RobotConfig):
         default_factory=lambda: [15.0, 50.0, 30.0, 90.0, 20.0, 90.0, 90.0]
     )
     right_init_joint_positions: List[float] = field(
-        default_factory=lambda: [165.0, -50.0, 150.0, 90.0, -20.0, 90.0, 90.0]
+        default_factory=lambda: [-12.079, -51.562, 143.600, 8.051, -22.66, 94.589, 87.145] #[165.0, -50.0, 150.0, 90.0, -20.0, 90.0, 90.0]
     )
     # 控制模式：joint_delta 或 osc_delta
     action_mode: str = "osc_delta"
