@@ -51,7 +51,7 @@ DEFAULT_CONFIGS = {
         'udp': {'cycle_time': 2, 'port': 8009, 'target_ip': '192.168.0.10'},
         'tool_frame_id': 'gripper', 'gripper_force': 350,
         'movej_velocity': 15,
-        'init_pose': {'joint_positions': [-12.079, -51.562, 143.600, 8.051, -22.66, 94.589, 87.145]},
+        'init_pose': {'joint_positions': [4.47, -66.00, 96.600, 96.051, 2.66, 90.589, 48.145]},
     }
 }
 
