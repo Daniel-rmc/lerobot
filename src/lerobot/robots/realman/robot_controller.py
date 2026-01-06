@@ -16,11 +16,15 @@ import threading
 from typing import Dict, Optional, List
 import logging
 
+import socket
+
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 from concurrent.futures import ThreadPoolExecutor
-
+import os
+import sys
 # Import the provided robot interface
+sys.path.append('/workspace/deeptouch/src/RM_API2/Python') 
 from Robotic_Arm.rm_robot_interface import *
 
 class ArmControlMode:
@@ -57,6 +61,20 @@ class RobotController:
         for arm_name, config in robot_configs.items():
             self.state_locks[arm_name] = threading.Lock()
             self.latest_states[arm_name] = None
+
+        # Ensure UDP target_ip defaults to local host IP if not provided
+        try:
+            # determine a routable local IP
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("8.8.8.8", 80))
+            local_ip = s.getsockname()[0]
+            s.close()
+        except Exception:
+            local_ip = "127.0.0.1"
+
+        for arm_name, cfg in self.robot_configs.items():
+            udp_cfg = cfg.setdefault('udp', {})
+            udp_cfg.setdefault('target_ip', local_ip)
 
         connection_results = self.connect_all()
         connected_arms = [arm for arm, success in connection_results.items() if success]
@@ -438,61 +456,61 @@ class RobotController:
         """Send command to specific robot"""
         if arm_name not in self.connected_arms or arm_name not in self.robot_arms:
             return False
-        
         try:
             robot_arm = self.robot_arms[arm_name]
 
-            if command == ArmControlMode.JOINT_POSITION:
-                joint_pos = data                
-                ret = robot_arm.rm_movej(joint_pos.tolist(), self.robot_configs[arm_name].get("movej_velocity", 15.0), 0, 0, True)
-            
-            elif command == ArmControlMode.ABSOLUTE_CART_POSE:
-                # 若位姿列表长度为7则认为使用四元数表达位姿，长度为6则认为使用欧拉角表达位姿
-                ret = robot_arm.rm_movep_follow(data.tolist())
-                pass            
-            elif command == ArmControlMode.OSC_CARTESIAN_POSE:
-                # [x, y, z, qx, qy, qz, qw]
-                # 若位姿列表长度为7则认为使用四元数表达位姿，长度为6则认为使用欧拉角表达位姿
-                # current_pose_quat = self.latest_states[arm_name]["pose_quaternion"]
-                # delta_pose_axis_angle = data
+            # ensure per-arm send operations are serialized to avoid concurrent C API calls
+            lock = self.state_locks.get(arm_name)
+            if lock is None:
+                lock = threading.Lock()
 
-                # delta_t = delta_pose_axis_angle[0:3]
-                # current_t = current_pose_quat[0:3]
-                
-                # delta_rotation = R.from_rotvec(delta_pose_axis_angle[3:] ).as_matrix()
-                # current_rotation = R.from_quat(current_pose_quat[3:]).as_matrix()
+            # If environment requests dry run, log and return success without issuing hardware calls
+            if os.environ.get('LEROBOT_DRY_RUN', '') in ('1', 'true', 'True'):
+                self.logger.info("[RobotController] DRY_RUN: send_command arm=%s cmd=%s data=%s gripper=%s", arm_name, command, data, gripper_close)
+                return True
 
-                # current_tf = Tf.from_components(current_t, current_rotation)
-                # delta_tf = Tf.from_components(delta_t, delta_rotation)
-                
-                # target_tf = current_tf * delta_tf
-                # target_t, target_rotation = target_tf.as_components()
-                # target_quat = R.from_matrix(target_rotation).as_quat()
-                # target_pose = np.concatenate([target_t, target_quat])
+            with lock:
+                if command == ArmControlMode.JOINT_POSITION:
+                    joint_pos = data
+                    # rm_movej C API expects integer velocity argument; coerce to int to avoid TypeError
+                    v = int(self.robot_configs[arm_name].get("movej_velocity", 15))
+                    ret = robot_arm.rm_movej(joint_pos.tolist(), v, 0, 0, True)
 
+                elif command == ArmControlMode.ABSOLUTE_CART_POSE:
+                    # 若位姿列表长度为7则认为使用四元数表达位姿，长度为6则认为使用欧拉角表达位姿
+                    ret = robot_arm.rm_movep_follow(data.tolist())
 
-                # current_pose_quat = self.latest_states[arm_name]["pose_quaternion"]
-                
-                state = robot_arm.rm_get_current_arm_state()
-                current_pose_eular = state[1]["pose"]
-                delta_pose_axis_angle = data
+                elif command == ArmControlMode.OSC_CARTESIAN_POSE:
+                    # Support two OSC variants:
+                    # - delta vector + rotvec (6,) -> apply delta to current pose (existing behaviour)
+                    # - absolute pose with quaternion (7,) -> treat as absolute target [x,y,z,qx,qy,qz,qw]
+                    try:
+                        arr = np.asarray(data)
+                    except Exception:
+                        arr = None
 
-                delta_t = delta_pose_axis_angle[0:3]
-                current_t = current_pose_eular[0:3]
+                    if arr is not None and arr.size == 7:
+                        # treat as absolute pose with quaternion
+                        ret = robot_arm.rm_movep_follow(arr.tolist())
+                    else:
+                        # default: delta pose expressed as [dx,dy,dz, drx,dry,drz] where rotation is rotvec
+                        state = robot_arm.rm_get_current_arm_state()
+                        current_pose_eular = state[1]["pose"]
+                        delta_pose_axis_angle = data
 
-                delta_rotation = R.from_rotvec(delta_pose_axis_angle[3:]).as_matrix()
-                current_rotation = (R.from_euler("xyz", current_pose_eular[3:])).as_matrix()
+                        delta_t = delta_pose_axis_angle[0:3]
+                        current_t = current_pose_eular[0:3]
 
-                target_t = current_t + delta_t.T
-                target_rotation = delta_rotation @ current_rotation 
-                target_euler = R.from_matrix(target_rotation).as_euler("xyz", degrees=False)
+                        delta_rotation = R.from_rotvec(delta_pose_axis_angle[3:]).as_matrix()
+                        current_rotation = (R.from_euler("xyz", current_pose_eular[3:])).as_matrix()
 
-                target_pose = np.concatenate([target_t, target_euler])
+                        target_t = current_t + delta_t.T
+                        target_rotation = delta_rotation @ current_rotation 
+                        target_euler = R.from_matrix(target_rotation).as_euler("xyz", degrees=False)
 
+                        target_pose = np.concatenate([target_t, target_euler])
 
-
-                ret = robot_arm.rm_movep_follow(target_pose.tolist())
-                # ret = 0  # 假设命令发送成功
+                        ret = robot_arm.rm_movep_follow(target_pose.tolist())
             
             # 异步更新夹爪状态
             if gripper_close is not None and self.robot_configs[arm_name].get('has_gripper', True):
