@@ -8,6 +8,7 @@ from typing import Any
 
 from lerobot.teleoperators.teleoperator import Teleoperator
 from lerobot.teleoperators.config import TeleoperatorConfig
+from lerobot.teleoperators.utils import TeleopEvents
 
 @dataclass
 class RosBridgeTeleopConfig(TeleoperatorConfig):
@@ -142,6 +143,36 @@ class RosBridgeTeleop(Teleoperator):
         except Exception as e:
             self.logger.error(f"Error inside _on_msg for {arm_name}: {e}")
             traceback.print_exc()
+
+    def get_teleop_events(self) -> dict[str, Any]:
+        """Expose intervention / episode-control events for HIL-SERL.
+
+        约定：
+        - 任何一侧手柄有有效 hand_pose 输入时，认为处于人工接管状态
+          (TeleopEvents.IS_INTERVENTION=True)。
+        - ros_record_state == "stop_record" 视为终止当前 episode。
+        - primary_thumb 上升沿可以在高层逻辑中用来标记成功或保存 episode，
+          这里仅作为 info 透传，不直接改 SUCCESS 标志，保持简单可控。
+        """
+
+        is_intervention = False
+        try:
+            for arm in ("left", "right"):
+                msg = self.latest_msgs.get(arm)
+                if isinstance(msg, dict) and msg.get("hand_pose") is not None:
+                    is_intervention = True
+                    break
+        except Exception:
+            is_intervention = False
+
+        terminate = self.ros_record_state == "stop_record"
+
+        return {
+            TeleopEvents.IS_INTERVENTION: is_intervention,
+            TeleopEvents.TERMINATE_EPISODE: terminate,
+            TeleopEvents.SUCCESS: False,
+            TeleopEvents.RERECORD_EPISODE: False,
+        }
 
     def get_action(self) -> dict[str, Any]:
         """获取当前动作"""
