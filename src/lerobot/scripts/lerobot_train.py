@@ -218,8 +218,10 @@ def train(cfg: TrainPipelineConfig, accelerator: Accelerator | None = None):
         processor_kwargs["dataset_stats"] = dataset.meta.stats
 
     if cfg.policy.pretrained_path is not None:
+        # Use full device string (e.g. "cuda:0") so processors can preserve
+        # correct per-process device placement when Accelerate assigns devices.
         processor_kwargs["preprocessor_overrides"] = {
-            "device_processor": {"device": device.type},
+            "device_processor": {"device": str(device)},
             "normalizer_processor": {
                 "stats": dataset.meta.stats,
                 "features": {**policy.config.input_features, **policy.config.output_features},

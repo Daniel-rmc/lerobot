@@ -414,7 +414,12 @@ def make_policy(
         # Make a fresh policy.
         policy = policy_cls(**kwargs)
 
-    policy.to(cfg.device)
+    # NOTE: Do not move the policy to a device here. In distributed/multi-GPU
+    # scenarios we let the training launcher (e.g. Accelerate) call
+    # `accelerator.prepare()` which will place the model on the correct device
+    # for each process. Moving the model here can force it onto a default CUDA
+    # device (e.g. cuda:0) and cause device misalignment across ranks.
+    #policy.to(cfg.device)
     assert isinstance(policy, torch.nn.Module)
 
     # policy = torch.compile(policy, mode="reduce-overhead")
