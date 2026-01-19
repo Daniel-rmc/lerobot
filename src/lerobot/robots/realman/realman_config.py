@@ -38,10 +38,10 @@ class RealmanRobotConfig(RobotConfig):
     })
     # 关节初始化位姿（7 关节）。如未使用可保持默认。
     left_init_joint_positions: List[float] = field(
-        default_factory=lambda: [15.0, 50.0, 30.0, 90.0, 20.0, 90.0, 90.0]
+        default_factory=lambda: [16.737,52.108,29.185,83.404,18.195,90.774,87.215] #[15.0, 50.0, 30.0, 90.0, 20.0, 90.0, 90.0]
     )
     right_init_joint_positions: List[float] = field(
-        default_factory=lambda: [4.47, -66.00, 96.600, 96.051, 2.66, 90.589, 48.145]
+        default_factory=lambda: [5.875,-72.779,93.664,84.180,11.549,94.480,47.923] #[4.47, -66.00, 96.600, 96.051, 2.66, 90.589, 48.145]
     )
     # 控制模式：joint_delta 或 osc_delta
     action_mode: str = "osc_delta"
