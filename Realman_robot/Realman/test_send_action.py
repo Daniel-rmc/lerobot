@@ -44,14 +44,14 @@ DEFAULT_CONFIGS = {
         'udp': {'cycle_time': 2, 'port': 8008, 'target_ip': '192.168.0.10'},
         'tool_frame_id': 'gripper', 'gripper_force': 350,
         'movej_velocity': 15,
-        'init_pose': {'joint_positions': [15.0, 50.0, 30.0, 90.0, 20.0, 90.0, 90.0]},
+        'init_pose': {'joint_positions': [16.737,52.108,29.185,83.404,18.195,90.774,87.215]},
     },
     'right_arm': {
         'ip': '192.168.0.19', 'port': 8080, 'dof': 7, 'has_gripper': True,
         'udp': {'cycle_time': 2, 'port': 8009, 'target_ip': '192.168.0.10'},
         'tool_frame_id': 'gripper', 'gripper_force': 350,
         'movej_velocity': 15,
-        'init_pose': {'joint_positions': [4.47, -66.00, 96.600, 96.051, 2.66, 90.589, 48.145]},
+        'init_pose': {'joint_positions': [5.875,-72.779,93.664,84.180,11.549,94.480,47.923]},
     }
 }
 
