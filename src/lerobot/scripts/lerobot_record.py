@@ -57,6 +57,12 @@ lerobot-record \
   --dataset.single_task="Grab and handover the red cube to the other arm"
 ```
 """
+#####Debug#####
+#Daniel_rmc#
+import csv
+import os
+import datetime
+################
 
 import logging
 import time
@@ -286,6 +292,43 @@ def record_loop(
         preprocessor.reset()
         postprocessor.reset()
 
+    # ================= 📊 CSV DEBUG INIT START  =================
+    #Daniel_rmc 2026-02-04
+    import csv
+    import os
+    import datetime
+    from pathlib import Path
+
+    # [关键修改]: 优先使用 dataset.root 作为存储路径
+    if dataset is not None and dataset.root is not None:
+        # 将 debug logs 放在数据集根目录下的 debug_logs 文件夹里
+        debug_dir = Path(dataset.root) / "debug_logs"
+    else:
+        # 如果没有 dataset 对象（极少见），则回退到临时目录
+        debug_dir = Path(f"/workspace/debug_logs/{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}")
+    
+    # 创建目录
+    os.makedirs(debug_dir, exist_ok=True)
+    print(f"[DEBUG] CSV Logs will be saved to: {debug_dir}")
+    
+    chunk_file_path = debug_dir / "debug_inference_chunks.csv"
+    cmd_file_path = debug_dir / "debug_robot_commands.csv"
+    
+    f_chunk = open(chunk_file_path, 'w', newline='')
+    f_cmd = open(cmd_file_path, 'w', newline='')
+    
+    writer_chunk = csv.writer(f_chunk)
+    writer_cmd = csv.writer(f_cmd)
+    
+    # 写入表头 (保持不变)
+    writer_chunk.writerow(["Timestamp", "Frame", "Chunk_Step_Idx", "Dim_Index", "Value"])
+    # 这里的 Action_Dim_X 是为了方便 Excel 自动分列，通常 Realman 是 7或8 维，多写一点没关系
+    writer_cmd.writerow(["Timestamp", "Frame"] + [f"Action_Dim_{i}" for i in range(14)]) 
+    
+    frame_idx = 0
+    infer_steps = 0
+    # ================= 📊 CSV DEBUG INIT END =================
+    
     timestamp = 0
     start_episode_t = time.perf_counter()
     while timestamp < control_time_s:
@@ -306,6 +349,12 @@ def record_loop(
 
         # Get action from either policy or teleop
         if policy is not None and preprocessor is not None and postprocessor is not None:
+            # 修改 lerobot_record.py
+            # 在 action_values = predict_action(...) 前后加打印
+            infer_steps += 1
+            print(f"推理步骤: {infer_steps}")
+            t1 = time.perf_counter()
+           
             action_values = predict_action(
                 observation=observation_frame,
                 policy=policy,
@@ -316,7 +365,10 @@ def record_loop(
                 task=single_task,
                 robot_type=robot.robot_type,
             )
-
+            
+            t2 = time.perf_counter()
+            print(f"推理耗时: {(t2-t1)*1000:.2f} ms")
+            
             act_processed_policy: RobotAction = make_robot_action(action_values, dataset.features)
 
         elif policy is None and isinstance(teleop, Teleoperator):
