@@ -126,6 +126,18 @@ from lerobot.utils.utils import (
     log_say,
 )
 from lerobot.utils.visualization_utils import init_rerun, log_rerun_data
+import sys
+import os
+if "/workspace/lerobot/src" not in sys.path:
+    sys.path.append("/workspace/lerobot/src")
+try:
+    import lerobot.robots.realman.realman_robot
+    import lerobot.teleoperators.ros_vr.ros_bridge_teleop
+    print("[Success] Successfully imported custom realman modules from source tree.")
+except ImportError as e:
+    print(f"[Error] Failed to import custom modules: {e}")
+    # 打印路径帮助调试
+    print(f"Current sys.path: {sys.path}")
 
 
 @dataclass
