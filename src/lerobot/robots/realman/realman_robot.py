@@ -1,5 +1,6 @@
 import logging
 import time
+import math
 import numpy as np
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,8 +26,6 @@ class RealmanRobotConfig(RobotConfig):
     left_ip: str = "192.168.0.18"
     right_ip: str = "192.168.0.19"
     
-    # （已移除：ROS 控制相关选项，项目仅使用 SDK 控制）
-    
     # 默认校准路径
     calibration_dir: Path = Path(".cache/calibration/realman_robot")
     
@@ -45,6 +44,21 @@ class RealmanRobotConfig(RobotConfig):
     # HIL‑SERL 的 IK / 可视化等组件；在机器人本身可以不强制使用。
     urdf_path: str | None = None
     tool_frame_id: str | None = None
+
+    # 控制输出：默认保持双臂（旧行为）。可选："left_arm" / "right_arm" / "both"。
+    # 也允许用逗号分隔："left_arm,right_arm"。
+    controlled_arms: str = "both"
+
+    # 观测 state 模式：默认保持旧行为（双臂 joints+pose）。
+    # 当设为 "left_arm" / "right_arm" 时，观测仅包含该臂的
+    # {arm}_x..{arm}_qw + {arm}_gripper （用于与 action 8 维对齐的场景）。
+    # 额外支持："left_arm_joint" / "right_arm_joint"，仅输出该臂 7 个关节角，适配 state7 模型。
+    obs_state: str = "default"
+
+    # 动作模式："pose"（默认，使用末端位姿四元数）或 "delta_euler"（增量欧拉角）
+    # 如果设为 "delta_euler"，send_action 将把动作解释为在当前位置基础上的增量
+    # [dx, dy, dz, droll, dpitch, dyaw, gripper]
+    action_mode: str = "pose"
 
 # 注册配置
 RobotConfig.register_subclass("realman_robot", RealmanRobotConfig)
@@ -85,18 +99,53 @@ class RealmanRobot(Robot):
         self.cameras = make_cameras_from_configs(config.cameras)
         self.logger.info(f"Initialized {len(self.cameras)} cameras: {list(self.cameras.keys())}")
 
+    def _parse_arms_spec(self, spec: str) -> list[str]:
+        spec = (spec or "").strip()
+        if spec in ("", "default", "both", "all", "dual"):
+            return ["left_arm", "right_arm"]
+        if "," in spec:
+            parts = [p.strip() for p in spec.split(",") if p.strip()]
+            # Keep only known arms
+            return [p for p in parts if p in ("left_arm", "right_arm")]
+        if spec in ("left_arm", "right_arm"):
+            return [spec]
+        # Fallback to previous dual-arm behavior
+        return ["left_arm", "right_arm"]
+
+    @property
+    def _controlled_arms(self) -> list[str]:
+        return self._parse_arms_spec(getattr(self.config, "controlled_arms", "both"))
+
+    @property
+    def _obs_state_mode(self) -> str:
+        return (getattr(self.config, "obs_state", "default") or "default").strip()
+
     @property
     def observation_features(self) -> dict:
         features: Dict[str, Any] = {}
         # 1. 机械臂状态特征（全部为标量 float，方便数据集拼成 observation.state 向量）
-        for arm in ["left_arm", "right_arm"]:
-            # 7 个关节角
-            for i in range(7):
-                features[f"{arm}_joint_{i}"] = float
-
+        mode = self._obs_state_mode
+        if mode in ("left_arm", "right_arm"):
+            arm = mode
             # 末端位姿四元数 [x, y, z, qx, qy, qz, qw]
             for coord in ["x", "y", "z", "qx", "qy", "qz", "qw"]:
                 features[f"{arm}_{coord}"] = float
+            # # 夹爪（与 action 的 {arm}_gripper 对齐）
+            # features[f"{arm}_gripper"] = float
+        elif mode in ("left_arm_joint", "right_arm_joint"):
+            arm = "left_arm" if mode.startswith("left_arm") else "right_arm"
+            for i in range(7):
+                features[f"{arm}_joint_{i}"] = float
+        else:
+            # 旧行为：双臂 joints + pose
+            for arm in ["left_arm", "right_arm"]:
+                # 7 个关节角
+                for i in range(7):
+                    features[f"{arm}_joint_{i}"] = float
+
+                # 末端位姿四元数 [x, y, z, qx, qy, qz, qw]
+                for coord in ["x", "y", "z", "qx", "qy", "qz", "qw"]:
+                    features[f"{arm}_{coord}"] = float
 
         # 2. 自动添加相机特征：key 用相机短名（如 "cam1"），值为 (H, W, 3)
         for cam_name, cam in self.cameras.items():
@@ -110,15 +159,35 @@ class RealmanRobot(Robot):
         # 动作空间：8维 (7维位姿 + 1维夹爪)
         # [x, y, z, qx, qy, qz, qw, gripper]
         features = {}
-        for arm in ['left_arm', 'right_arm']:
-            features[f"action.{arm}_x"] = float
-            features[f"action.{arm}_y"] = float
-            features[f"action.{arm}_z"] = float
-            features[f"action.{arm}_qx"] = float
-            features[f"action.{arm}_qy"] = float
-            features[f"action.{arm}_qz"] = float
-            features[f"action.{arm}_qw"] = float
-            features[f"action.{arm}_gripper"] = float
+        mode = (getattr(self.config, "action_mode", "pose") or "pose").strip()
+
+        for arm in self._controlled_arms:
+            if mode == "delta_euler":
+                # 增量欧拉角：dx, dy, dz, droll, dpitch, dyaw, gripper
+                features[f"action.{arm}_x"] = float
+                features[f"action.{arm}_y"] = float
+                features[f"action.{arm}_z"] = float
+                features[f"action.{arm}_roll"] = float
+                features[f"action.{arm}_pitch"] = float
+                features[f"action.{arm}_yaw"] = float
+                features[f"action.{arm}_gripper"] = float
+            elif mode == "joint":
+                # 按关节目标发送，每个手臂 7 个关节
+                for i in range(7):
+                    features[f"action.{arm}_joint_{i}"] = float
+                # 末尾附加 gripper 状态
+                features[f"action.{arm}_gripper"] = float
+            else:
+                # 默认：末端位姿四元数
+                features[f"action.{arm}_x"] = float
+                features[f"action.{arm}_y"] = float
+                features[f"action.{arm}_z"] = float
+                features[f"action.{arm}_qx"] = float
+                features[f"action.{arm}_qy"] = float
+                features[f"action.{arm}_qz"] = float
+                features[f"action.{arm}_qw"] = float
+                features[f"action.{arm}_gripper"] = float
+
         return features
 
     @property
@@ -152,41 +221,117 @@ class RealmanRobot(Robot):
     @property
     def is_calibrated(self) -> bool:
         return True
-
+    
+    def _read_normalized_gripper_state(self, arm_name: str) -> float:
+        """
+        读取并归一化夹爪状态。
+        规则: 
+        - 原始位置 < 800 -> 返回 0.0 (张开)
+        - 原始位置 >= 800 -> 返回 1.0 (闭合) (包含800-1000的过渡区)
+        - 读取失败 -> 返回 0.0
+        """
+        # 1. 获取原始数据 (解包元组)
+        ret, gripper_info = self._controller._get_gripper_state(arm_name)
+        
+        # 2. 检查返回状态
+        if ret != 0 or not isinstance(gripper_info, dict):
+            # 读取失败或格式错误，默认视为张开
+            return 0.0
+            
+        # 3. 提取位置，默认为0
+        raw_pos = gripper_info.get('actpos', 0)
+        
+        # 4. 应用阈值判断逻辑
+        if raw_pos < 800:
+            return 0.0
+        else:
+            # 大于等于 1000 或 处于 800-999 之间均视为闭合
+            return 1.0
+    
+    def _read_gripper_state_from_mode(self, arm_name: str) -> float:
+        """
+        根据夹爪返回的 mode 字段判断开闭状态。
+        
+        逻辑依据：
+        - 闭合模式: mode in [2, 3, 4, 6] -> 返回 1.0
+        - 张开/其他: mode not in [2, 3, 4, 6] -> 返回 0.0
+        """
+        # 1. 获取原始数据
+        # 注意：这里调用的是 controller 的底层函数
+        ret, gripper_info = self._controller._get_gripper_state(arm_name)
+        
+        # 2. 安全检查：如果获取失败或数据格式不对，默认返回 0.0 (张开)
+        if ret != 0 or not isinstance(gripper_info, dict):
+            return 0.0
+            
+        # 3. 提取 mode 字段，默认为 0
+        mode = gripper_info.get('mode', 0)
+        
+        # 4. 根据提供的逻辑列表判断状态
+        # 2, 3, 4, 6 代表夹爪处于某种闭合/夹取的工作模式
+        closed_modes = [2, 3, 4, 6]
+        
+        if mode in closed_modes:
+            return 1.0  # Closed
+        else:
+            return 0.0  # Open
+    
     def get_observation(self) -> dict:
         """获取观测数据：机械臂状态 (含末端位姿) + 相机图像"""
         obs: Dict[str, Any] = {}
 
-        # 1. 获取机械臂状态: 关节角 + 末端 pose_quaternion
+        # 1. 获取机械臂状态: 关节角 + 末端 pose_quaternion + 夹爪状态
         states = self._controller.get_all_states()
 
-        for arm in ["left_arm", "right_arm"]:
+        mode = self._obs_state_mode
+        if mode in ("left_arm", "right_arm"):
+            arm = mode
+            
+            # # --- 使用封装好的函数 --- 如果需要夹爪
+            # obs[f"{arm}_gripper"] = self._read_gripper_state_from_mode(arm)
+            # # 调试打印
+            # print(f"{arm} gripper: {obs[f'{arm}_gripper']}")
+            
             state = states.get(arm)
-            if not state:
-                continue
+            if state:
+                pose_quaternion = state.get("pose_quaternion")
+                if pose_quaternion is not None and len(pose_quaternion) >= 7:
+                    obs[f"{arm}_x"] = float(pose_quaternion[0])
+                    obs[f"{arm}_y"] = float(pose_quaternion[1])
+                    obs[f"{arm}_z"] = float(pose_quaternion[2])
+                    obs[f"{arm}_qx"] = float(pose_quaternion[3])
+                    obs[f"{arm}_qy"] = float(pose_quaternion[4])
+                    obs[f"{arm}_qz"] = float(pose_quaternion[5])
+                    obs[f"{arm}_qw"] = float(pose_quaternion[6])
+                    
+        else:
+            for arm in ["left_arm", "right_arm"]:
+                state = states.get(arm)
+                if not state:
+                    continue
 
-            # 关节角 7 维 -> 展开为 7 个标量
-            joint_positions = state.get("joint_positions")
-            if joint_positions is not None:
-                for i in range(7):
-                    obs[f"{arm}_joint_{i}"] = float(joint_positions[i])
+                # 关节角 7 维 -> 展开为 7 个标量
+                joint_positions = state.get("joint_positions")
+                if joint_positions is not None:
+                    for i in range(7):
+                        obs[f"{arm}_joint_{i}"] = float(joint_positions[i])
 
-            # 末端位姿四元数 7 维 [x, y, z, qx, qy, qz, qw] -> 展开为 7 个标量
-            pose_quaternion = state.get("pose_quaternion")
-            if pose_quaternion is not None and len(pose_quaternion) >= 7:
-                obs[f"{arm}_x"] = float(pose_quaternion[0])
-                obs[f"{arm}_y"] = float(pose_quaternion[1])
-                obs[f"{arm}_z"] = float(pose_quaternion[2])
-                obs[f"{arm}_qx"] = float(pose_quaternion[3])
-                obs[f"{arm}_qy"] = float(pose_quaternion[4])
-                obs[f"{arm}_qz"] = float(pose_quaternion[5])
-                obs[f"{arm}_qw"] = float(pose_quaternion[6])
+                # 末端位姿四元数 7 维 [x, y, z, qx, qy, qz, qw] -> 展开为 7 个标量
+                pose_quaternion = state.get("pose_quaternion")
+                if pose_quaternion is not None and len(pose_quaternion) >= 7:
+                    obs[f"{arm}_x"] = float(pose_quaternion[0])
+                    obs[f"{arm}_y"] = float(pose_quaternion[1])
+                    obs[f"{arm}_z"] = float(pose_quaternion[2])
+                    obs[f"{arm}_qx"] = float(pose_quaternion[3])
+                    obs[f"{arm}_qy"] = float(pose_quaternion[4])
+                    obs[f"{arm}_qz"] = float(pose_quaternion[5])
+                    obs[f"{arm}_qw"] = float(pose_quaternion[6])
 
         # 2. 获取相机图像 (使用 async_read，提高稳定性；失败时立即抛出异常)
         for name, cam in self.cameras.items():
             try:
-                # 使用 async_read，增加超时时间到 1s，确保高负载下能等到帧
-                image = cam.async_read(timeout_ms=1000)
+                # 使用 async_read，超时时间最大为100ms。
+                image = cam.async_read(timeout_ms=100)
             except Exception as e:
                 # 不再使用缓存帧或全黑帧兜底，直接失败以便及早暴露问题
                 self.logger.error(f"Failed to read image from camera '{name}': {e}")
@@ -212,8 +357,8 @@ class RealmanRobot(Robot):
         # 录制场景：由外部 ROS 控制器负责控制机械臂时，本类不主动下发任何命令，
         # 仅用于 get_observation() / 相机采集，避免与 ROS 控制链路相互干扰。
         if getattr(self.config, "use_ros_controller", False):
-                self.logger.debug("RealmanRobot.send_action skipped because use_ros_controller=True")
-                return action
+            self.logger.debug("RealmanRobot.send_action skipped because use_ros_controller=True")
+            return action
 
         # 准备每条手臂的上次发送时间（用于简单节流）
         if not hasattr(self, "_last_send_times"):
@@ -258,30 +403,102 @@ class RealmanRobot(Robot):
                 self.logger.error(f"Error sending command to {arm_name}: {e}")
 
         # 唯一的数据路径：按键名组装每个手臂的 8 维向量
-        suffixes = ["x", "y", "z", "qx", "qy", "qz", "qw", "gripper"]
+        mode = (getattr(self.config, "action_mode", "pose") or "pose").strip()
 
-        for arm_name in ["left_arm", "right_arm"]:
+        for arm_name in self._controlled_arms:
             raw_vals: list[float] = []
-            for suf in suffixes:
-                # 优先使用短名，如 "left_arm_x"；否则退回 "action.left_arm_x"
-                short_key = f"{arm_name}_{suf}"
-                long_key = f"action.{arm_name}_{suf}"
-                if isinstance(action, dict) and short_key in action:
-                    v = action[short_key]
-                elif isinstance(action, dict) and long_key in action:
-                    v = action[long_key]
+            # 支持 joint / delta_euler / pose 三种 action_mode
+            if mode == "joint":
+                # 收集 7 个关节目标（短名或长名）
+                joint_vals = []
+                for i in range(7):
+                    short_key = f"{arm_name}_joint_{i}"
+                    long_key = f"action.{arm_name}_joint_{i}"
+                    if isinstance(action, dict) and short_key in action:
+                        v = action[short_key]
+                    elif isinstance(action, dict) and long_key in action:
+                        v = action[long_key]
+                    else:
+                        v = 0.0
+                    joint_vals.append(float(v))
+
+                if all(np.isclose(joint_vals, 0.0)):
+                    continue
+
+                # 读取 gripper 值 (短名或长名)，默认为 0.0
+                g_short = f"{arm_name}_gripper"
+                g_long = f"action.{arm_name}_gripper"
+                if isinstance(action, dict) and g_short in action:
+                    g_val = float(action[g_short])
+                elif isinstance(action, dict) and g_long in action:
+                    g_val = float(action[g_long])
                 else:
-                    v = 0.0
-                raw_vals.append(float(v))
+                    g_val = 0.0
 
-            raw_action = np.asarray(raw_vals, dtype=np.float32)
+                try:
+                    self._controller.send_command(arm_name, ArmControlMode.JOINT_POSITION, np.asarray(joint_vals, dtype=np.float32), gripper_close=(g_val > 0.5))
+                except Exception as e:
+                    self.logger.error(f"Failed to send joint command to {arm_name}: {e}")
 
-            # 安全检查：全 0 视为 no-op
-            if np.allclose(raw_action, 0.0):
-                continue
+            else:
+                if mode == "delta_euler":
+                    suffixes = ["x", "y", "z", "roll", "pitch", "yaw", "gripper"]
+                else:
+                    suffixes = ["x", "y", "z", "qx", "qy", "qz", "qw", "gripper"]
 
-            pose = raw_action[:7]
-            gripper_close = bool(raw_action[7] > 0.5)
-            _maybe_send(arm_name, pose, gripper_close)
+                for suf in suffixes:
+                    short_key = f"{arm_name}_{suf}"
+                    long_key = f"action.{arm_name}_{suf}"
+                    if isinstance(action, dict) and short_key in action:
+                        v = action[short_key]
+                    elif isinstance(action, dict) and long_key in action:
+                        v = action[long_key]
+                    else:
+                        v = 0.0
+                    raw_vals.append(float(v))
+
+                raw_action = np.asarray(raw_vals, dtype=np.float32)
+
+                # 安全检查：全 0 视为 no-op
+                if np.allclose(raw_action, 0.0):
+                    continue
+
+                gripper_close = bool(raw_action[-1] > 0.5)
+
+                if mode == "delta_euler":
+                    # raw_action: [dx, dy, dz, droll, dpitch, dyaw, gripper]
+                    try:
+                        states = self._controller.get_all_states()
+                        st = states.get(arm_name) or {}
+                        cur_pose = st.get("pose_quaternion")
+
+                        dx, dy, dz = raw_action[0:3]
+                        droll, dpitch, dyaw = raw_action[3:6]
+
+                        if cur_pose is not None and len(cur_pose) >= 7:
+                            cur_pos = np.asarray(cur_pose[:3], dtype=np.float32)
+                            cur_q = cur_pose[3:7]
+                            cur_roll, cur_pitch, cur_yaw = self._quaternion_to_euler(*cur_q)
+
+                            new_pos = cur_pos + np.asarray([dx, dy, dz], dtype=np.float32)
+                            new_roll = cur_roll + float(droll)
+                            new_pitch = cur_pitch + float(dpitch)
+                            new_yaw = cur_yaw + float(dyaw)
+
+                            qx, qy, qz, qw = self._euler_to_quaternion(new_roll, new_pitch, new_yaw)
+                            pose = np.array(list(new_pos) + [qx, qy, qz, qw], dtype=np.float32)
+                        else:
+                            # 无当前位姿：将增量视为绝对值（回退策略）
+                            pos = np.asarray(raw_action[0:3], dtype=np.float32)
+                            qx, qy, qz, qw = self._euler_to_quaternion(float(droll), float(dpitch), float(dyaw))
+                            pose = np.array(list(pos) + [qx, qy, qz, qw], dtype=np.float32)
+                    except Exception as e:
+                        self.logger.error(f"Failed to compute delta_euler pose for {arm_name}: {e}")
+                        continue
+                else:
+                    # 默认：直接把 quaternion pose 发送出去
+                    pose = raw_action[0:7]
+
+                _maybe_send(arm_name, pose, gripper_close)
 
         return action

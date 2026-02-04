@@ -36,9 +36,24 @@ class ArmControlMode:
 
 
 class RobotController:
-    """Controller for multiple robotic arms"""
+    """Controller for multiple robotic arms (Singleton Implementation)"""
     
+    _instance = None
+    _lock = threading.Lock()
+
+    def __new__(cls, *args, **kwargs):
+        """单例模式：确保全局只有一个控制器实例，防止资源冲突"""
+        with cls._lock:
+            if cls._instance is None:
+                cls._instance = super(RobotController, cls).__new__(cls)
+            return cls._instance
+
     def __init__(self, robot_configs: dict):
+        # [修改] 防止重复初始化打断现有的 UDP 连接
+        if hasattr(self, 'is_initialized') and self.is_initialized:
+            # logging.getLogger("RobotController").info("RobotController already initialized. Skipping setup.")
+            return
+
         self.robot_configs = robot_configs
         self.logger = logging.getLogger("RobotController")
         
@@ -74,7 +89,9 @@ class RobotController:
 
         for arm_name, cfg in self.robot_configs.items():
             udp_cfg = cfg.setdefault('udp', {})
-            udp_cfg.setdefault('target_ip', local_ip)
+            # 如果配置中没有指定 target_ip，默认使用本机自动获取的 IP
+            if 'target_ip' not in udp_cfg:
+                udp_cfg['target_ip'] = local_ip
 
         connection_results = self.connect_all()
         connected_arms = [arm for arm, success in connection_results.items() if success]
@@ -87,13 +104,18 @@ class RobotController:
 
         if not connected_arms:
             self.logger.error("No robot arms connected, cannot start recording")
+            # 如果连接失败，不要标记为初始化完成，以便下次重试（尽管单例下这可能需要手动重置）
             return
+        
         self.logger.info(f"Connected arms: {connected_arms}")
 
         # 新增：用于存储每个手臂的“虚拟目标位姿”，避免读取操作
         # 结构：{'arm_name': np.array([x, y, z, rx, ry, rz])} (使用轴角/RotVec)
         self.virtual_targets = {}
         self._last_gripper_command = {"left_arm": None, "right_arm": None}
+        
+        # [修改] 标记初始化完成
+        self.is_initialized = True
     
     def create_ip_to_arm_map(self) -> dict:
         """ 创建一个 IP 地址到机械臂名称的映射 """
@@ -184,6 +206,8 @@ class RobotController:
         """Disconnect from all robots"""
         for arm_name in list(self.connected_arms):
             self.disconnect_arm(arm_name)
+        # 重置初始化标志，允许重新连接（如果在同一个进程中重启）
+        self.is_initialized = False
     
     def disconnect_arm(self, arm_name: str):
         """Disconnect from a specific robot"""
@@ -204,7 +228,10 @@ class RobotController:
         has_gripper = config.get('has_gripper', True)
         
         custom = rm_udp_custom_config_t()
+        # [修改] 开启 joint_position 上报，解决 observation 中关节角度不更新的问题
+        custom.joint_position = 1 
         custom.joint_speed = 1  # Enable joint speed reporting
+        custom.joint_current = 1 # 建议开启电流，数据更完整
         custom.lift_state = 0
         custom.expand_state = 1
         custom.arm_current_status = 1
@@ -553,8 +580,10 @@ class RobotController:
                             self.logger.error(f"Failed to send absolute OSC pose for {arm_name}: {e}")
                             return False
                     else:
-                        # C-2: 增量控制 (Delta Control)
-                        # data: [dx, dy, dz, drx, dry, drz]
+                        # =================================================================
+                        # C-2: 增量控制 (Delta Control) - [已修改]
+                        # data: [dx, dy, dz, d_roll, d_pitch, d_yaw] (欧拉角增量)
+                        # =================================================================
                         
                         # --- 步骤 1: 获取/初始化虚拟目标 ---
                         last_target_rotvec_pose = self.virtual_targets.get(arm_name)
@@ -608,15 +637,20 @@ class RobotController:
 
                         # --- 步骤 3: 积分计算 (Integration) ---
                         delta_t = data[0:3]
-                        delta_rotvec = data[3:]
+                        delta_euler = data[3:] # 这里获取欧拉角增量
 
-                        # 位置积分
+                        # 3.1 位置积分
                         target_t = last_target_rotvec_pose[0:3] + delta_t
 
-                        # 旋转积分
+                        # 3.2 旋转积分 [关键修改]
+                        # 之前的虚拟目标保存为 RotVec，先恢复为 Rotation 对象
                         r_last = R.from_rotvec(last_target_rotvec_pose[3:])
-                        r_delta = R.from_rotvec(delta_rotvec)
-                        # 假设 data 是 Local Frame 增量，右乘
+                        
+                        # [修改]: 解析输入的欧拉角增量 ('xyz' 顺序, 弧度制)
+                        r_delta = R.from_euler('xyz', delta_euler, degrees=False)
+                        
+                        # 右乘 (Right Multiply) -> 基于当前工具坐标系 (Tool Frame) 旋转
+                        # 如果需要基于世界坐标系旋转，改为 r_new = r_delta * r_last
                         r_new = r_last * r_delta 
 
                         # --- 步骤 4: 更新状态 ---
@@ -659,144 +693,144 @@ class RobotController:
             self.logger.error(f"Error updating gripper state: {e}")
 
 
-# 测试代码
-if __name__ == "__main__":
-    import signal
-    import sys
-    from datetime import datetime
+# # 测试代码
+# if __name__ == "__main__":
+#     import signal
+#     import sys
+#     from datetime import datetime
     
-    # 双臂配置
-    robot_configs = {
-        'left_arm': {
-            'ip': '192.168.0.18',
-            'port': 8080,
-            'dof': 7,
-            'has_gripper': True,
-            'udp': {
-                'cycle_time': 2,
-                'port': 8008,
-                'target_ip': '192.168.0.10'
-            },
-            'tool_frame_id': "gripper",
-            'gripper_force': 350,
-            'init_pose': {
-                'joint_positions': [16.737,52.108,29.185,83.404,18.195,90.774,87.215]
-            },
-            'movej_velocity': 15
-        },
-        'right_arm': {
-            'ip': '192.168.0.19',
-            'port': 8080,
-            'dof': 7,
-            'has_gripper': True,
-            'udp': {
-                'cycle_time': 2,
-                'port': 8009,
-                'target_ip': '192.168.0.10'
-            },
-            'tool_frame_id': "gripper",
-            'gripper_force': 350,
-            'init_pose': {
-                'joint_positions': [5.875,-72.779,93.664,84.180,11.549,94.480,47.923]
-            },
-            'movej_velocity': 15
-        }
-    }
+#     # 双臂配置
+#     robot_configs = {
+#         'left_arm': {
+#             'ip': '192.168.0.18',
+#             'port': 8080,
+#             'dof': 7,
+#             'has_gripper': True,
+#             'udp': {
+#                 'cycle_time': 2,
+#                 'port': 8008,
+#                 'target_ip': '192.168.0.10'
+#             },
+#             'tool_frame_id': "gripper",
+#             'gripper_force': 350,
+#             'init_pose': {
+#                 'joint_positions': [16.737,52.108,29.185,83.404,18.195,90.774,87.215]
+#             },
+#             'movej_velocity': 15
+#         },
+#         'right_arm': {
+#             'ip': '192.168.0.19',
+#             'port': 8080,
+#             'dof': 7,
+#             'has_gripper': True,
+#             'udp': {
+#                 'cycle_time': 2,
+#                 'port': 8009,
+#                 'target_ip': '192.168.0.10'
+#             },
+#             'tool_frame_id': "gripper",
+#             'gripper_force': 350,
+#             'init_pose': {
+#                 'joint_positions': [5.875,-72.779,93.664,84.180,11.549,94.480,47.923]
+#             },
+#             'movej_velocity': 15
+#         }
+#     }
     
-    def signal_handler(sig, frame):
-        """处理中断信号"""
-        if 'controller' in globals():
-            controller.disconnect_all()
-        sys.exit(0)
+#     def signal_handler(sig, frame):
+#         """处理中断信号"""
+#         if 'controller' in globals():
+#             controller.disconnect_all()
+#         sys.exit(0)
     
-    def print_multi_arm_state(states):
-        """打印多臂状态"""
-        timestamp = datetime.now().strftime("%H:%M:%S")
-        print(f"[{timestamp}]")
+#     def print_multi_arm_state(states):
+#         """打印多臂状态"""
+#         timestamp = datetime.now().strftime("%H:%M:%S")
+#         print(f"[{timestamp}]")
         
-        for arm_name, state in states.items():
-            if state:
-                joints = state.get('joint_positions', [])[:6]
-                pos = state.get('pose_euler', [])[:3]
-                gripper = state.get('gripper_info', {}).get('gripper_close', 0)
+#         for arm_name, state in states.items():
+#             if state:
+#                 joints = state.get('joint_positions', [])[:6]
+#                 pos = state.get('pose_euler', [])[:3]
+#                 gripper = state.get('gripper_info', {}).get('gripper_close', 0)
                 
-                j_str = ",".join([f"{j:.1f}" for j in joints])
-                p_str = ",".join([f"{p:.3f}" for p in pos])
+#                 j_str = ",".join([f"{j:.1f}" for j in joints])
+#                 p_str = ",".join([f"{p:.3f}" for p in pos])
                 
-                print(f"  {arm_name:>10}: J:[{j_str}] P:[{p_str}] G:{gripper}")
-            else:
-                print(f"  {arm_name:>10}: ⚠️  等待数据...")
-        print("-" * 60)
+#                 print(f"  {arm_name:>10}: J:[{j_str}] P:[{p_str}] G:{gripper}")
+#             else:
+#                 print(f"  {arm_name:>10}: ⚠️  等待数据...")
+#         print("-" * 60)
     
-    # 注册信号处理器
-    signal.signal(signal.SIGINT, signal_handler)
+#     # 注册信号处理器
+#     signal.signal(signal.SIGINT, signal_handler)
     
-    # 创建多臂控制器
-    print("🚀 启动多臂机器人控制器...")
-    controller = RobotController(robot_configs)
+#     # 创建多臂控制器
+#     print("🚀 启动多臂机器人控制器...")
+#     controller = RobotController(robot_configs)
     
-    states = controller.get_all_states()
+#     states = controller.get_all_states()
     
-    time.sleep(0.1)
+#     time.sleep(0.1)
     
-    right_pose_quat = states['right_arm']['pose_quaternion']
-    left_pose_quat = states['left_arm']['pose_quaternion']
-    print("Initial dual arm poses:left_pose:{}, right_pose:{}".format(left_pose_quat, right_pose_quat)) 
+#     right_pose_quat = states['right_arm']['pose_quaternion']
+#     left_pose_quat = states['left_arm']['pose_quaternion']
+#     print("Initial dual arm poses:left_pose:{}, right_pose:{}".format(left_pose_quat, right_pose_quat)) 
     
-    success = controller.initialize_arm_pose('right_arm')
-    print(f"Initialized right arm pose: {success}")
+#     success = controller.initialize_arm_pose('right_arm')
+#     print(f"Initialized right arm pose: {success}")
     
-    states = controller.get_all_states()
-    print("states after init:", states['right_arm']['joint_positions'])
+#     states = controller.get_all_states()
+#     print("states after init:", states['right_arm']['joint_positions'])
     
-    test_joint_positions = states['right_arm']['joint_positions']
-    test_joint_positions[6] = test_joint_positions[6] + 5.0 
-    controller.send_command('right_arm', ArmControlMode.JOINT_POSITION, np.array(test_joint_positions), gripper_close=False)
+#     test_joint_positions = states['right_arm']['joint_positions']
+#     test_joint_positions[6] = test_joint_positions[6] + 5.0 
+#     controller.send_command('right_arm', ArmControlMode.JOINT_POSITION, np.array(test_joint_positions), gripper_close=False)
 
-    states = controller.get_all_states()
-    print("states after joint move:", states['right_arm']['joint_positions'])
+#     states = controller.get_all_states()
+#     print("states after joint move:", states['right_arm']['joint_positions'])
 
-    test_pose_eular = states['right_arm']['pose_euler']
-    test_pose_eular[0] = test_pose_eular[0] + 0.03
-    controller.send_command('right_arm', ArmControlMode.ABSOLUTE_CART_POSE, np.array(test_pose_eular), gripper_close=False)
+#     test_pose_eular = states['right_arm']['pose_euler']
+#     test_pose_eular[0] = test_pose_eular[0] + 0.03
+#     controller.send_command('right_arm', ArmControlMode.ABSOLUTE_CART_POSE, np.array(test_pose_eular), gripper_close=False)
 
-    time.sleep(1)
+#     time.sleep(1)
 
-    states = controller.get_all_states()
+#     states = controller.get_all_states()
 
-    test_osc_cart_pose = [0.01, 0.0, 0.0, 0.0, 0.0, 0.0]
-    controller.send_command('right_arm', ArmControlMode.OSC_CARTESIAN_POSE, np.array(test_osc_cart_pose), gripper_close=False)
-    print("sent osc delta command to right arm successfully.")
+#     test_osc_cart_pose = [0.01, 0.0, 0.0, 0.0, 0.0, 0.0]
+#     controller.send_command('right_arm', ArmControlMode.OSC_CARTESIAN_POSE, np.array(test_osc_cart_pose), gripper_close=False)
+#     print("sent osc delta command to right arm successfully.")
     
-    # 直接使用数据集中左臂的末端 pose (x, y, z, qx, qy, qz, qw)
-    # 示例值来自 observation.state[7:14]
-    print("Sending absolute pose command to left arm...")
-    dataset_left_pose_quat = np.array([
-        0.245527,
-        0.035596,
-        0.19225,
-        0.324962,
-        0.619246,
-        -0.284513,
-        0.655732,
-    ], dtype=np.float32)
+#     # 直接使用数据集中左臂的末端 pose (x, y, z, qx, qy, qz, qw)
+#     # 示例值来自 observation.state[7:14]
+#     print("Sending absolute pose command to left arm...")
+#     dataset_left_pose_quat = np.array([
+#         0.245527,
+#         0.035596,
+#         0.19225,
+#         0.324962,
+#         0.619246,
+#         -0.284513,
+#         0.655732,
+#     ], dtype=np.float32)
 
-    # 发送到左臂，使用 OSC_CARTESIAN_POSE 的“绝对位姿 (Pos+Quat)”分支
-    controller.send_command('left_arm', ArmControlMode.OSC_CARTESIAN_POSE, dataset_left_pose_quat, gripper_close=False)
+#     # 发送到左臂，使用 OSC_CARTESIAN_POSE 的“绝对位姿 (Pos+Quat)”分支
+#     controller.send_command('left_arm', ArmControlMode.OSC_CARTESIAN_POSE, dataset_left_pose_quat, gripper_close=False)
 
-    last_print_time = 0
+#     last_print_time = 0
     
-    try:
-        while True:
-            current_time = time.time()
+#     try:
+#         while True:
+#             current_time = time.time()
             
-            # 每秒打印一次
-            if current_time - last_print_time >= 1.0:
-                states = controller.get_all_states()
-                print_multi_arm_state(states)
-                last_print_time = current_time
+#             # 每秒打印一次
+#             if current_time - last_print_time >= 1.0:
+#                 states = controller.get_all_states()
+#                 print_multi_arm_state(states)
+#                 last_print_time = current_time
             
-            time.sleep(0.1)
+#             time.sleep(0.1)
             
-    except KeyboardInterrupt:
-        signal_handler(None, None)
+#     except KeyboardInterrupt:
+#         signal_handler(None, None)
