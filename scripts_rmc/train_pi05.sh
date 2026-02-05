@@ -1,32 +1,46 @@
 #!/bin/bash
 ###############################################################################
-# Script Name : train_pi05.sh
-# Author      : Daniel_rmc
-# Created     : 2025-10-29
-# Description : PI05 训练脚本（基于 Accelerate）
-#                  - 参数固定为 --gpu_num=N 指定卡数
-#                  - 自动检测最空闲 GPU 并分配
+#+ Script Name : train_pi05.sh
+#+ Author      : Daniel_rmc (modified)
+#+ Created     : 2025-10-29
+#+ Description : PI05 训练脚本（基于 Accelerate）
+#+               支持通过 --policy.input_features / --policy_input_features
+#+               指定输入 feature（以及可选的 --rename_map 和 --policy.normalization_mapping）
 ###############################################################################
 
-set -e  # 出错即退出
-set -u  # 使用未定义变量时报错
+set -e
+set -u
 
-# 统一定位仓库根目录，确保在 scripts_rmc 下运行也能找到路径
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-########################################
-# ⚙️ 参数解析：只允许 --gpu_num=N
-########################################
-GPU_REQUESTED=1  # 默认 1 张卡
+# 默认值
+GPU_REQUESTED=2
 VALID_ARG=false
-USER_GPU_IDS=""   # 新增：用户指定的物理 GPU 索引（逗号分隔）
-FAST_MODE=false    # 新增：快速模式，关闭 compile 与 gradient checkpointing 提升速度
+USER_GPU_IDS=""
+FAST_MODE=false
+
+# 默认 policy input / rename / norm mapping（可按需修改或通过 CLI 覆盖）
+POLICY_INPUT_FEATURES_JSON='{"observation.state":{"type":"STATE","shape":[8]},"observation.images.camera0":{"type":"VISUAL","shape":[3,480,640]},"observation.images.camera1":{"type":"VISUAL","shape":[3,480,640]},"observation.images.camera3":{"type":"VISUAL","shape":[3,480,640]}}'
+# 默认 rename_map（可选）。保持非空以通过严格校验。
+RENAMEMAP_JSON='{"observation.images.left_camera":"observation.images.camera0","observation.images.right_camera":"observation.images.camera1","observation.images.topview_camera":"observation.images.camera3"}'
+# 默认归一化映射
+POLICY_NORM_MAPPING_JSON='{"ACTION":"MEAN_STD","STATE":"MEAN_STD","VISUAL":"MEAN_STD"}'
+# 默认输出特征（可按需修改和硬编码替换）
+POLICY_OUTPUT_FEATURES_JSON='{"action":{"type":"ACTION","shape":[7]}}'
 
 for arg in "$@"; do
   case $arg in
     --gpu_num=*)
       GPU_REQUESTED="${arg#*=}"
+      VALID_ARG=true
+      ;;
+    --epochs=*)
+      EPOCHS_REQUESTED="${arg#*=}"
+      VALID_ARG=true
+      ;;
+    --epochs_requested=*)
+      EPOCHS_REQUESTED="${arg#*=}"
       VALID_ARG=true
       ;;
     --gpu_ids=*)
@@ -42,16 +56,26 @@ for arg in "$@"; do
       FAST_MODE=true
       VALID_ARG=true
       ;;
+    --policy.input_features=*|--policy_input_features=*)
+      POLICY_INPUT_FEATURES_JSON="${arg#*=}"
+      VALID_ARG=true
+      ;;
+    --rename_map=*)
+      RENAMEMAP_JSON="${arg#*=}"
+      VALID_ARG=true
+      ;;
+    --policy.normalization_mapping=*|--policy_norm_mapping=*)
+      POLICY_NORM_MAPPING_JSON="${arg#*=}"
+      VALID_ARG=true
+      ;;
     --help|-h)
-      echo "用法: $0 [--gpu_num=N] [--gpu_ids=ID[,ID2,...]] [--fast]"
-      echo "示例: 单卡用指定卡 --> $0 --gpu_id=1"
-      echo "      多卡指定集合 --> $0 --gpu_ids=0,2"
-      echo "      快速模式     --> $0 --fast     # 关闭编译与梯度检查点以提速"
+      echo "用法: $0 [--gpu_num=N] [--gpu_ids=ID[,ID2,...]] [--fast] [--policy.input_features='JSON'] [--rename_map='JSON'] [--policy.normalization_mapping='JSON']"
+      echo "示例: $0 --policy.input_features='{""observation.state"":{""type"":""STATE"",""shape"": [7]}}'"
       exit 0
       ;;
     *)
       echo "❌ 未知参数: ${arg}"
-      echo "👉 正确写法示例: --gpu_num=2 或 --gpu_id=1 / --gpu_ids=0,2 / --fast"
+      echo "👉 正确写法示例: --gpu_num=2 或 --gpu_id=1 / --gpu_ids=0,2 / --fast / --policy.input_features='{...}'"
       exit 1
       ;;
   esac
@@ -70,9 +94,12 @@ if [ "$GPU_REQUESTED" -le 0 ]; then
   exit 1
 fi
 
-########################################
-# ⚙️ GPU 检测与选择
-########################################
+EPOCHS_REQUESTED=${EPOCHS_REQUESTED:-0}
+if ! [[ "$EPOCHS_REQUESTED" =~ ^[0-9]+$ ]]; then
+  echo "❌ 参数 --epochs 的值必须是非负整数，例如 --epochs=200"
+  exit 1
+fi
+
 echo "🔍 正在检测 GPU 状态 ..."
 
 if ! command -v nvidia-smi &>/dev/null; then
@@ -94,7 +121,6 @@ fi
 echo "✅ 检测到 ${GPU_COUNT} 张 GPU，可用设备如下："
 nvidia-smi --query-gpu=index,name,memory.total,memory.used --format=csv,noheader
 
-# 选择要用的物理 GPU 索引集合
 if [ -n "$USER_GPU_IDS" ]; then
   USED_GPUS="$(echo "$USER_GPU_IDS" | tr -d '[:space:]')"
   if ! [[ "$USED_GPUS" =~ ^[0-9]+(,[0-9]+)*$ ]]; then
@@ -110,7 +136,6 @@ if [ -n "$USER_GPU_IDS" ]; then
   done
   GPU_REQUESTED=${#GPU_IDX_ARR[@]}
 else
-  # 自动选显存最空闲的 N 张
   USED_GPUS=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | \
     awk '{print NR-1 " " $1}' | sort -k2 -n | head -n"${GPU_REQUESTED}" | \
     awk '{print $1}' | tr '\n' ',' | sed 's/,$//')
@@ -119,7 +144,6 @@ fi
 export CUDA_VISIBLE_DEVICES="$USED_GPUS"
 NUM_PROCESSES="$GPU_REQUESTED"
 
-# 单卡用 cuda:0，多卡用 cuda（交给 accelerate 分配）
 if [ "$NUM_PROCESSES" -eq 1 ]; then
   DEVICE="cuda:0"
   POLICY_DEVICE_ARG="--policy.device=cuda:0"
@@ -134,18 +158,15 @@ echo "📊 检测到 ${GPU_COUNT} 张 GPU，计划使用 ${NUM_PROCESSES} 张进
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES}"
 echo
 
-#############################
-# 🧩 基础配置
-#############################
+TASK="pi05"
 RUN_NAME="pi05_training"
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
-OUTPUT_DIR="$REPO_ROOT/outputs/${RUN_NAME}_${TIMESTAMP}"
+# 将输出放到 outputs/<task>/ 下，便于按任务归档
+OUTPUT_DIR="$REPO_ROOT/outputs/${TASK}/${RUN_NAME}_${TIMESTAMP}"
 
-# 数据集与模型路径（集中定义，避免重复写串）
-DATASET_REPO_ID="local/robot_manipulation_v3_xense_topview"
-# 三相机数据集根目录（与 train_smolvla.sh 保持一致）
-DATASET_ROOT="/workspace/datasets/transform_topview11251700"
-# 预训练模型目录（含 processor 与权重）
+DATASET_REPO_ID="local/IROS_pi05"
+# 数据集根路径（按需修改）
+DATASET_ROOT="/workspace/datasets/transform_topview20251207"
 PRETRAINED_MODEL_PATH="lerobot/pi05_base"
 
 echo "=============================================="
@@ -157,15 +178,15 @@ echo "🧠 GPU 数: $NUM_PROCESSES"
 echo "=============================================="
 echo
 
-#############################
-# 🧪 训练前自检：确保使用数据集自己的 stats
-#############################
-# 说明：
-# - 按当前 lerobot_train.py 实现：
-#   * 若提供了 --policy.pretrained_path（且不 --resume），会把 dataset.meta.stats 作为
-#     正规化/反归一化（Normalizer/Unnormalizer）的 stats 覆盖到 processors（优先于 safetensors）。
-#   * 即：默认“使用数据集自己的 stats”。
-# - 这里做一个可视化检查，打印数据集的 stats 路径与 action/state 的 mean/std（若存在）。
+echo "📦 per_device_batch=$BATCH_SIZE global_batch=$GLOBAL_BATCH_SIZE"
+if [ "$EPOCHS_REQUESTED" -gt 0 ]; then
+  echo "🔁 epochs=$EPOCHS_REQUESTED steps_per_epoch=$STEPS_PER_EPOCH total_steps=$STEPS"
+  echo "💾 save_freq=$SAVE_FREQ 🔍 eval_freq=$EVAL_FREQ"
+else
+  echo "🔁 steps=$STEPS"
+  echo "💾 save_freq=$SAVE_FREQ 🔍 eval_freq=$EVAL_FREQ"
+fi
+echo
 
 DS_DIR="${DATASET_ROOT%/}"
 STATS_JSON="${DS_DIR}/meta/stats.json"
@@ -173,8 +194,6 @@ STATS_JSON="${DS_DIR}/meta/stats.json"
 echo "🔎 数据集目录: ${DS_DIR}"
 if [ -f "${STATS_JSON}" ]; then
   echo "✅ 发现 stats: ${STATS_JSON}"
-  # 用 Python 简单打印关键统计，若键不存在会显示 <missing>
-  # 通过 argv 传入路径，heredoc 不涉及变量插值问题
   python - "${STATS_JSON}" << 'PY_INSPECT_STATS' || true
 import json, sys
 from pathlib import Path
@@ -209,25 +228,30 @@ print("-----------------------------")
 PY_INSPECT_STATS
 else
   echo "⚠️ 未找到 ${STATS_JSON}。训练仍可继续，但将缺失你数据集的统计。"
-  echo "   建议：确认录制/转换阶段已写入 meta/stats.json，或使用工具脚本离线计算并写回。"
 fi
 
-#############################
-# ⚙️ 训练参数
-#############################
-ACCELERATE_PRECISION="bf16"  # accelerate 支持的 bf16
-POLICY_DTYPE="bfloat16"      # lerobot 需要的 bfloat16
+ACCELERATE_PRECISION="bf16"
+POLICY_DTYPE="bfloat16"
 PORT=29500
-STEPS=60000
 BATCH_SIZE=32
 SCHEDULER_DECAY=20000
-# 每 3000 步保存一次 checkpoint
-SAVE_FREQ=3000
-# 日志与数据加载（可按需调整）
 LOG_FREQ=200
 NUM_WORKERS=32
 
-# 根据 FAST_MODE 设置编译与梯度检查点
+INFO_JSON="${DATASET_ROOT%/}/meta/info.json"
+TOTAL_FRAMES=$(jq '.total_frames' "$INFO_JSON" 2>/dev/null || echo 53820)
+GLOBAL_BATCH_SIZE=$(( BATCH_SIZE * NUM_PROCESSES ))
+STEPS_PER_EPOCH=$(( (TOTAL_FRAMES + GLOBAL_BATCH_SIZE - 1) / GLOBAL_BATCH_SIZE ))
+if [ "$EPOCHS_REQUESTED" -gt 0 ]; then
+  STEPS=$(( EPOCHS_REQUESTED * STEPS_PER_EPOCH ))
+  SAVE_FREQ=$(( 10 * STEPS_PER_EPOCH ))
+  EVAL_FREQ=$(( 5 * STEPS_PER_EPOCH ))
+else
+  STEPS=${STEPS:-100000}
+  SAVE_FREQ=${SAVE_FREQ:-10000}
+  EVAL_FREQ=${EVAL_FREQ:-20000}
+fi
+
 if [ "$FAST_MODE" = true ]; then
   POLICY_COMPILE_ARG="--policy.compile_model=false"
   POLICY_GC_ARG="--policy.gradient_checkpointing=false"
@@ -237,10 +261,12 @@ else
   POLICY_GC_ARG="--policy.gradient_checkpointing=true"
 fi
 
-#############################
-# 启动训练进行检测
-# 将--dataset.root路径改为待测数据集路径
-#############################
+echo "=============================================="
+echo "📦 policy.input_features: $POLICY_INPUT_FEATURES_JSON"
+echo "📦 rename_map: $RENAMEMAP_JSON"
+echo "📦 policy.normalization_mapping: $POLICY_NORM_MAPPING_JSON"
+echo "=============================================="
+
 accelerate launch \
   --num_processes "$NUM_PROCESSES" \
   --mixed_precision "$ACCELERATE_PRECISION" \
@@ -249,22 +275,22 @@ accelerate launch \
   --dataset.repo_id="${DATASET_REPO_ID}" \
   --dataset.root="${DATASET_ROOT}" \
   --dataset.tolerance_s=0.00001 \
-  --rename_map='{"observation.images.left_camera":"observation.images.camera1","observation.images.right_camera":"observation.images.camera2","observation.images.topview_camera":"observation.images.camera3"}' \
+  --rename_map="$RENAMEMAP_JSON" \
   --policy.type="pi05" \
   --output_dir="$OUTPUT_DIR" \
   --job_name="${RUN_NAME}_${TIMESTAMP}" \
   --policy.repo_id="local/pi05_training" \
   --policy.push_to_hub=false \
   --policy.pretrained_path="${PRETRAINED_MODEL_PATH}" \
-  --policy.input_features='{"observation.state":{"type":"STATE","shape":[8]},"observation.images.camera1":{"type":"VISUAL","shape":[3,224,224]},"observation.images.camera2":{"type":"VISUAL","shape":[3,224,224]},"observation.images.camera3":{"type":"VISUAL","shape":[3,224,224]}}' \
-  --policy.output_features='{"action":{"type":"ACTION","shape":[7]}}' \
+  --policy.input_features="$POLICY_INPUT_FEATURES_JSON" \
+  --policy.output_features="$POLICY_OUTPUT_FEATURES_JSON" \
   $POLICY_COMPILE_ARG \
   $POLICY_GC_ARG \
   --wandb.enable=true \
   --wandb.notes="run_${RUN_NAME}_${TIMESTAMP}" \
   --policy.dtype="$POLICY_DTYPE" \
   --steps="$STEPS" \
-  --eval_freq=1000 \
+  --eval_freq="$EVAL_FREQ" \
   --log_freq="$LOG_FREQ" \
   --num_workers="$NUM_WORKERS" \
   --save_checkpoint=true \
@@ -272,14 +298,10 @@ accelerate launch \
   --policy.scheduler_decay_steps="$SCHEDULER_DECAY" \
   $POLICY_DEVICE_ARG \
   --batch_size="$BATCH_SIZE" \
-  --policy.normalization_mapping='{"ACTION": "MEAN_STD", "STATE": "MEAN_STD", "VISUAL": "IDENTITY"}'
+  --policy.normalization_mapping="$POLICY_NORM_MAPPING_JSON"
 
-#############################
-# 结束提示
-#############################
 echo
 echo "=============================================="
 echo "✅ 训练完成！"
 echo "📂 结果保存目录: $OUTPUT_DIR"
-echo "🔎 如启用 WandB，可在仪表板中查看训练过程"
 echo "=============================================="

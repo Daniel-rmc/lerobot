@@ -29,7 +29,7 @@ lora:
 accelerate_precision: bf16
 policy_dtype: bfloat16
 fast_mode: true    # 若 true 将关闭 compile 与 gradient checkpointing
-num_workers: 16
+num_workers: 8
 log_freq: 200
 
 # 显式设备配置，避免警告

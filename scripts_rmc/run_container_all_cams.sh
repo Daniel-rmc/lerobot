@@ -16,7 +16,7 @@ set -euo pipefail
 #   DRY_RUN=1          仅打印 docker 命令不执行
 
 IMAGE="lerobot_pi05:latest"
-NAME="lerobot_rmc"
+NAME="lerobot_rl_vr"
 ROBOT_IP="127.0.0.1"
 MODEL_DIR="/workspace/lerobot/model_save/pi05_libero_finetuned"
 

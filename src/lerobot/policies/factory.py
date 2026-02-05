@@ -30,6 +30,7 @@ from lerobot.envs.configs import EnvConfig
 from lerobot.envs.utils import env_to_policy_features
 from lerobot.policies.act.configuration_act import ACTConfig
 from lerobot.policies.act_visuotactile.configuration_act_visuotactile import ACTVisuotactileConfig
+from lerobot.policies.act_visuotactile_v2.configuration_act_visuotactile_v2 import ACTVisuotactileV2Config
 from lerobot.policies.diffusion.configuration_diffusion import DiffusionConfig
 from lerobot.policies.diffusion_visuotactile.configuration_diffusion_visuotactile import DiffusionVisuotactileConfig
 from lerobot.policies.crossview_dp.configuration_crossview_dp import CrossViewDiffusionConfig
@@ -312,7 +313,16 @@ def make_pre_post_processors(
         )
 
     elif isinstance(policy_cfg, ACTVisuotactileConfig):
-        # ACT Visuotactile (V1 and V2) uses the same processor as ACT
+        # ACT Visuotactile V1 uses the same processor as ACT
+        from lerobot.policies.act.processor_act import make_act_pre_post_processors
+
+        processors = make_act_pre_post_processors(
+            config=policy_cfg,
+            dataset_stats=kwargs.get("dataset_stats"),
+        )
+
+    elif isinstance(policy_cfg, ACTVisuotactileV2Config):
+        # ACT Visuotactile V2 uses the same processor as ACT
         from lerobot.policies.act.processor_act import make_act_pre_post_processors
 
         processors = make_act_pre_post_processors(

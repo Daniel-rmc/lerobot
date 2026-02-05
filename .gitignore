@@ -180,7 +180,7 @@ outputs/
 *.part
 
 # Model save
-model_save/
+model_saved/
 
 # rmc
 docs_rmc/

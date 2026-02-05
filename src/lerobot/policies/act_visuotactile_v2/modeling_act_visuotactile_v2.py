@@ -325,6 +325,11 @@ class TrueModalityFusionModule(nn.Module):
             contrastive_loss = torch.tensor(0.0, device=alpha.device)
             sparsity_loss = torch.tensor(0.0, device=alpha.device)
             alpha_var = torch.tensor(0.0, device=alpha.device)
+            
+            # 在评估模式下也需要设置标量值，避免 KeyError
+            aux_losses["contrastive_loss"] = 0.0
+            aux_losses["alpha_variance"] = 0.0
+            aux_losses["alpha_sparsity"] = 0.0
         
         aux_losses["contrastive_loss_tensor"] = contrastive_loss
         aux_losses["alpha_sparsity_tensor"] = sparsity_loss

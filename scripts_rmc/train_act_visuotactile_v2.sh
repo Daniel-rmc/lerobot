@@ -209,12 +209,7 @@ fi
 DATASET_VIDEO_BACKEND="torchcodec"
 
 CMD=(
-  "$(which accelerate)" launch \
-    --num_processes "$NUM_PROCESSES" \
-    --num_machines 1 \
-    --dynamo_backend no \
-    --mixed_precision "$ACCELERATE_PRECISION" \
-    --main_process_port "$PORT" \
+  python \
     "$(which lerobot-train)" \
     --policy.type=act_visuotactile_v2 \
     --policy.repo_id="$DATASET_REPO_ID" \
