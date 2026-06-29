@@ -98,9 +98,9 @@ echo "✅ 使用 GPU: ${CUDA_VISIBLE_DEVICES:-CPU} (world_size=${NUM_PROCESSES})
 # 数据集配置
 ###############################################
 DATASET_REPO_ID="local/IROS"
-DATASET_ROOT="/workspace/datasets/IROS/hexagon_2026.1.26_leftarm_next_eep"
-TASK="hexagon"
-RUN_NAME="IROS_dp_hexagon_200_next_fps10"
+DATASET_ROOT="/workspace/datasets/IROS/merged_2026.2.11_A2_leftarm_next_joint"
+TASK="A2"
+RUN_NAME="IROS_dp_circle_A3_next_fps10"
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 # 将输出放到 outputs/<task>/ 下，便于按任务归档
 OUTPUT_DIR="$REPO_ROOT/outputs/${TASK}/${RUN_NAME}_${TIMESTAMP}"

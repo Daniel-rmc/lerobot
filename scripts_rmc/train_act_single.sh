@@ -71,9 +71,9 @@ NUM_PROCESSES=$(echo "$SPECIFIC_GPU_ID" | awk -F',' '{print NF}')
 ###############################################
 DATASET_REPO_ID="local/IROS" # 不用修改
 
-DATASET_ROOT="/workspace/datasets/IROS/hexagon_2026.1.26_leftarm_next_joint" # 修改
-RUN_NAME="IROS_act_hexagon_200_next_fps10" # 修改
-TASK="hexagon" # 修改
+DATASET_ROOT="/workspace/datasets/IROS/merged_2026.2.11_A3_leftarm_next_joint" # 修改
+RUN_NAME="IROS_act_circle_A3_next_fps10" # 修改
+TASK="A3" # 修改
 
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 OUTPUT_DIR="$REPO_ROOT/outputs/${TASK}/${RUN_NAME}_${TIMESTAMP}"

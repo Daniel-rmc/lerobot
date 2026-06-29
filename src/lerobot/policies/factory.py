@@ -32,6 +32,7 @@ from lerobot.policies.act.configuration_act import ACTConfig
 from lerobot.policies.act_visuotactile.configuration_act_visuotactile import ACTVisuotactileConfig
 from lerobot.policies.act_visuotactile_v2.configuration_act_visuotactile_v2 import ACTVisuotactileV2Config
 from lerobot.policies.ReTac_ACT.configuration_retac_act import ReTacACTConfig
+from lerobot.policies.retac_act_v2.configuration_retac_act_v2 import ReTacACTV2Config
 from lerobot.policies.diffusion.configuration_diffusion import DiffusionConfig
 from lerobot.policies.diffusion_visuotactile.configuration_diffusion_visuotactile import DiffusionVisuotactileConfig
 from lerobot.policies.crossview_dp.configuration_crossview_dp import CrossViewDiffusionConfig
@@ -103,6 +104,10 @@ def get_policy_class(name: str) -> type[PreTrainedPolicy]:
         from lerobot.policies.ReTac_ACT.modeling_retac_act import ReTacACTPolicy
 
         return ReTacACTPolicy
+    elif name == "retac_act_v2":
+        from lerobot.policies.retac_act_v2.modeling_retac_act_v2 import ReTacACTV2Policy
+
+        return ReTacACTV2Policy
     elif name == "vqbet":
         from lerobot.policies.vqbet.modeling_vqbet import VQBeTPolicy
 
@@ -172,6 +177,10 @@ def make_policy_config(policy_type: str, **kwargs) -> PreTrainedConfig:
         return SACConfig(**kwargs)
     elif policy_type == "smolvla":
         return SmolVLAConfig(**kwargs)
+    elif policy_type == "retac_act":
+        return ReTacACTConfig(**kwargs)
+    elif policy_type == "retac_act_v2":
+        return ReTacACTV2Config(**kwargs)
     elif policy_type == "reward_classifier":
         return RewardClassifierConfig(**kwargs)
     elif policy_type == "groot":
@@ -336,6 +345,15 @@ def make_pre_post_processors(
 
     elif isinstance(policy_cfg, ReTacACTConfig):
         # ReTac-ACT uses the same processor as ACT
+        from lerobot.policies.act.processor_act import make_act_pre_post_processors
+
+        processors = make_act_pre_post_processors(
+            config=policy_cfg,
+            dataset_stats=kwargs.get("dataset_stats"),
+        )
+
+    elif isinstance(policy_cfg, ReTacACTV2Config):
+        # ReTac-ACT V2 uses the same processor as ACT
         from lerobot.policies.act.processor_act import make_act_pre_post_processors
 
         processors = make_act_pre_post_processors(

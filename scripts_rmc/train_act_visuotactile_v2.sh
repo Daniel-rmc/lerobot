@@ -102,9 +102,9 @@ DIM_MODEL=512
 # 数据集配置
 ###############################################
 DATASET_REPO_ID="local/IROS"
-DATASET_ROOT="/workspace/datasets/IROS/merged_2026.1.22_leftarm_next_joint"
-RUN_NAME="IROS_act_visuotactile_v2_merged_200_next_fps10"
-TASK="merged"
+DATASET_ROOT="/workspace/datasets/IROS/merged_2026.2.11_A3_leftarm_next_joint"
+RUN_NAME="IROS_act_visuotactile_v2_Joint_fps10"
+TASK="A3"
 
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 OUTPUT_DIR="$REPO_ROOT/outputs/${TASK}/${RUN_NAME}_${TIMESTAMP}"
